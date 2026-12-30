@@ -1,4 +1,5 @@
 import type { GtfsIndex } from "../entities/gtfs-index.js";
+import type { LoadedFeed } from "../entities/loaded-feed.js";
 
 // Warn when the feed is within its last 14 days of validity so callers can
 // surface "schedule expires soon" to users and operators can refresh the
@@ -58,6 +59,9 @@ export type FeedInfoSnapshot = Readonly<{
   feedVersion: string;
   feedStartDate: string;
   feedEndDate: string;
+  source: string;
+  downloadedAt: string;
+  lastRefreshFailure: Readonly<{ at: string; message: string }> | null;
   agencies: ReadonlyArray<{ agencyId: string; agencyName: string }>;
   counts: Readonly<{
     stops: number;
@@ -69,7 +73,9 @@ export type FeedInfoSnapshot = Readonly<{
   warning: FeedWarning | null;
 }>;
 
-export function buildFeedInfo(gtfs: GtfsIndex): FeedInfoSnapshot {
+export function buildFeedInfo(feed: LoadedFeed): FeedInfoSnapshot {
+  const gtfs = feed.gtfs;
+  const failure = feed.lastRefreshFailure;
   const stopTimes = Array.from(gtfs.stopTimesByTrip.values()).reduce(
     (n, a) => n + a.length,
     0,
@@ -78,6 +84,12 @@ export function buildFeedInfo(gtfs: GtfsIndex): FeedInfoSnapshot {
     feedVersion: gtfs.feedVersion,
     feedStartDate: gtfs.feedStartDate,
     feedEndDate: gtfs.feedEndDate,
+    source: feed.source,
+    downloadedAt: feed.downloadedAt.toISOString(),
+    lastRefreshFailure: failure && {
+      at: failure.at.toISOString(),
+      message: failure.message,
+    },
     agencies: Array.from(gtfs.agenciesById.values()).map((a) => ({
       agencyId: a.agencyId,
       agencyName: a.agencyName,

@@ -2,7 +2,9 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -11,7 +13,7 @@ import AdmZip from "adm-zip";
 import { parse as parseCsv } from "csv-parse/sync";
 import { z } from "zod";
 
-import type { GtfsIndex } from "../entities/gtfs-index.js";
+import type { LoadedFeed, RefreshFailure } from "../entities/loaded-feed.js";
 import type { Station } from "../entities/station.js";
 import type { Trip } from "../entities/trip.js";
 import type { StopTime } from "../entities/stop-time.js";
@@ -28,6 +30,14 @@ import type { Agency } from "../entities/agency.js";
 // written down here.
 const CATALOG_SEARCH_URL = "https://data.slovensko.sk/datasets/search";
 const CATALOG_DATASET_ID = "ebeeedf1-aca2-451a-bdc0-35d536714888";
+const CATALOG_DATASET_URL = `https://data.slovensko.sk/datasety/${CATALOG_DATASET_ID}`;
+
+// How long the catalog and the file host get to answer. Without a limit a
+// host that accepts the connection and then says nothing would hang startup.
+const DOWNLOAD_TIMEOUT_MS = z.coerce
+  .number()
+  .positive()
+  .parse(process.env.ZSSK_GTFS_TIMEOUT_MS ?? 30_000);
 
 const CatalogSearchResult = z.object({
   items: z.array(
@@ -48,21 +58,46 @@ const CACHE_DIR = resolve(
 const ZIP_PATH = join(CACHE_DIR, "zssk-gtfs.zip");
 const EXTRACT_DIR = join(CACHE_DIR, "zssk-gtfs");
 const EXTRACT_MARKER = join(EXTRACT_DIR, ".extracted-from-mtime");
-const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+// A copy older than this is replaced: at startup, and by a running server.
+export const FEED_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+// Every zip archive starts with "PK\x03\x04".
+function isZip(bytes: Uint8Array): boolean {
+  return (
+    bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04
+  );
+}
 
 type CsvRow = Record<string, string>;
 
-async function ensureZipDownloaded(forceRefresh: boolean): Promise<void> {
-  if (!existsSync(CACHE_DIR)) mkdirSync(CACHE_DIR, { recursive: true });
-  const stale =
-    existsSync(ZIP_PATH) &&
-    Date.now() - statSync(ZIP_PATH).mtimeMs > CACHE_TTL_MS;
-  const needsDownload = forceRefresh || !existsSync(ZIP_PATH) || stale;
-  if (!needsDownload) return;
+// fetch reports a refused or timed-out connection as a bare "fetch failed"
+// with the reason tucked away in `cause`. The reason and the host are what
+// the log and get_feed_info need to show.
+async function request(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+    });
+  } catch (reason) {
+    const cause =
+      reason instanceof Error && reason.cause instanceof Error
+        ? reason.cause
+        : reason;
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    throw new Error(`cannot reach ${new URL(url).host}: ${detail}`, {
+      cause: reason,
+    });
+  }
+}
 
+// Fetches the current archive, puts it in the cache and reads it. On any
+// failure it throws and the cache stays as it was.
+export async function downloadFeed(): Promise<LoadedFeed> {
   // Ask the catalog where the archive currently is.
   console.error(`[gtfs] looking up the feed at ${CATALOG_SEARCH_URL}`);
-  const catalogRes = await fetch(CATALOG_SEARCH_URL, {
+  const catalogRes = await request(CATALOG_SEARCH_URL, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ filters: { id: [CATALOG_DATASET_ID] } }),
@@ -79,19 +114,45 @@ async function ensureZipDownloaded(forceRefresh: boolean): Promise<void> {
     );
 
   console.error(`[gtfs] downloading ${feedUrl}`);
-  const res = await fetch(feedUrl);
+  const res = await request(feedUrl, {});
   if (!res.ok)
     throw new Error(`GTFS download failed: ${res.status} ${res.statusText}`);
   const buf = new Uint8Array(await res.arrayBuffer());
 
   // A source that has moved answers 200 with a web page. Saved as the archive,
-  // that page would replace a working copy and keep the server from starting
-  // until the cache expires, so only a zip (it starts with "PK\x03\x04") is kept.
-  const isZip =
-    buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04;
-  if (!isZip)
+  // that page would replace a working copy, so only a zip is kept.
+  if (!isZip(buf))
     throw new Error(`GTFS download from ${feedUrl} is not a zip archive`);
+
+  // The archive it replaces stays at hand until the new one has been read.
+  const previous = existsSync(ZIP_PATH)
+    ? { bytes: readFileSync(ZIP_PATH), downloadedAt: statSync(ZIP_PATH).mtime }
+    : null;
+
+  // Without its marker the cache is unpacked again, even if the new archive's
+  // timestamp happens to equal the old one's.
+  mkdirSync(CACHE_DIR, { recursive: true });
+  rmSync(EXTRACT_MARKER, { force: true });
   writeFileSync(ZIP_PATH, buf);
+
+  try {
+    return readCachedFeed(null);
+  } catch (reason) {
+    // Not every zip is a timetable: the catalog could start listing another
+    // file first. Such an archive must not cost us the copy that works, nor
+    // sit in the cache looking like a fresh one.
+    rmSync(EXTRACT_MARKER, { force: true });
+    rmSync(ZIP_PATH);
+    if (previous) {
+      writeFileSync(ZIP_PATH, previous.bytes);
+      utimesSync(ZIP_PATH, previous.downloadedAt, previous.downloadedAt);
+    }
+    const message = reason instanceof Error ? reason.message : String(reason);
+    throw new Error(
+      `GTFS archive from ${feedUrl} is not a readable timetable: ${message}`,
+      { cause: reason },
+    );
+  }
 }
 
 function ensureExtracted(): void {
@@ -101,7 +162,10 @@ function ensureExtracted(): void {
     readFileSync(EXTRACT_MARKER, "utf8") === zipMtime
   )
     return;
+  // Files of an earlier archive are removed first: one that the new archive
+  // no longer has would otherwise be read as part of it.
   console.error(`[gtfs] extracting to ${EXTRACT_DIR}`);
+  rmSync(EXTRACT_DIR, { recursive: true, force: true });
   new AdmZip(ZIP_PATH).extractAllTo(EXTRACT_DIR, true);
   writeFileSync(EXTRACT_MARKER, zipMtime);
 }
@@ -324,9 +388,33 @@ function parseFeedInfo(): FeedInfo {
   };
 }
 
-export async function loadGtfs(): Promise<GtfsIndex> {
+// The feed for a server that is starting: the cached copy while it is less
+// than a day old, otherwise a new download.
+export async function loadGtfs(): Promise<LoadedFeed> {
   const forceRefresh = process.env.ZSSK_GTFS_REFRESH === "1";
-  await ensureZipDownloaded(forceRefresh);
+
+  // A cached file that is not an archive counts as no copy at all: earlier
+  // versions could leave a web page there, and it must not block startup.
+  const hasCopy = existsSync(ZIP_PATH) && isZip(readFileSync(ZIP_PATH));
+  const isFresh =
+    hasCopy && Date.now() - statSync(ZIP_PATH).mtimeMs <= FEED_MAX_AGE_MS;
+  if (isFresh && !forceRefresh) return readCachedFeed(null);
+
+  try {
+    return await downloadFeed();
+  } catch (reason) {
+    // ZSSK_GTFS_REFRESH=1 asks for new data, so failing to get it is an
+    // error. So is having no copy to fall back on.
+    if (forceRefresh || !hasCopy) throw reason;
+    const message = reason instanceof Error ? reason.message : String(reason);
+    console.error(
+      `[gtfs] refresh failed (${message}); starting from the cached copy`,
+    );
+    return readCachedFeed({ at: new Date(), message });
+  }
+}
+
+function readCachedFeed(lastRefreshFailure: RefreshFailure | null): LoadedFeed {
   ensureExtracted();
 
   const stopsById = parseStops();
@@ -349,15 +437,20 @@ export async function loadGtfs(): Promise<GtfsIndex> {
   );
 
   return {
-    stopsById,
-    tripsById,
-    routesById,
-    agenciesById,
-    stopTimesByTrip: byTrip,
-    stopTimesByStop: byStop,
-    servicesById,
-    feedVersion: feedInfo.version,
-    feedStartDate: feedInfo.startDate,
-    feedEndDate: feedInfo.endDate,
+    gtfs: {
+      stopsById,
+      tripsById,
+      routesById,
+      agenciesById,
+      stopTimesByTrip: byTrip,
+      stopTimesByStop: byStop,
+      servicesById,
+      feedVersion: feedInfo.version,
+      feedStartDate: feedInfo.startDate,
+      feedEndDate: feedInfo.endDate,
+    },
+    source: CATALOG_DATASET_URL,
+    downloadedAt: statSync(ZIP_PATH).mtime,
+    lastRefreshFailure,
   };
 }

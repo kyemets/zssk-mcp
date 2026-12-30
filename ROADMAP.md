@@ -68,6 +68,18 @@ by it for a day. The loader now asks the catalog (`data.slovensko.sk`) for
 the current file link and refuses a download that isn't a zip, leaving the
 cache as it was. Covered offline by `scripts/feed-download.test.ts`.
 
+### Feed reliability
+
+The feed was loaded once at startup: a server left running kept serving the
+copy it started with, and a failed download stopped a start even when a
+usable copy was cached. Now a running server replaces a copy older than a
+day in the background when a request comes in, a failed refresh falls back
+to the cached copy (retry after an hour), requests to the source time out
+after 30 s, and an archive that can't be read as a timetable never replaces
+one that can. `get_feed_info` reports the download time, the source and the
+last failed refresh. Covered offline by `scripts/feed-refresh.test.ts` and
+`scripts/feed-download.test.ts`.
+
 The 2026/27 feed no longer lists Trenčianska elektrická železnica. The
 `Trezka` alias stays; the smoke test checks it against a hand-built agency
 instead of the live list.

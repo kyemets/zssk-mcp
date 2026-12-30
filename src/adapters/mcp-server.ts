@@ -3,6 +3,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 
 import type { GtfsIndex } from "../entities/gtfs-index.js";
+import type { LoadedFeed } from "../entities/loaded-feed.js";
 import { findConnection } from "../use-cases/find-connection.js";
 import { findConnectionWithTransfer } from "../use-cases/find-connection-with-transfer.js";
 import { findTripByNumber } from "../use-cases/find-trip-by-number.js";
@@ -79,8 +80,21 @@ const READ_ONLY_ANNOTATIONS = {
   openWorldHint: false,
 } as const;
 
-export function createMcpServer(gtfs: GtfsIndex): McpServer {
+export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
   const server = new McpServer({ name: "zssk-mcp", version: "0.8.0" });
+
+  // Each request is answered from the copy of the feed that is current when
+  // it arrives. Asking for it is also what gets an old copy replaced.
+  const answer = (run: (gtfs: GtfsIndex) => object) => {
+    const { gtfs } = currentFeed();
+    return respond(gtfs, run(gtfs));
+  };
+  const answerWithSvg = <T extends { status: string } & { svg?: string }>(
+    run: (gtfs: GtfsIndex) => T,
+  ) => {
+    const { gtfs } = currentFeed();
+    return respondWithSvg(gtfs, run(gtfs));
+  };
 
   server.registerTool(
     "find_connection",
@@ -129,8 +143,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
       },
     },
     async (args) =>
-      respond(
-        gtfs,
+      answer((gtfs) =>
         findConnection(gtfs, {
           from: args.from,
           to: args.to,
@@ -188,8 +201,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
       },
     },
     async (args) =>
-      respond(
-        gtfs,
+      answer((gtfs) =>
         findConnectionWithTransfer(gtfs, {
           from: args.from,
           to: args.to,
@@ -238,8 +250,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
       },
     },
     async (args) =>
-      respond(
-        gtfs,
+      answer((gtfs) =>
         getTimetable(gtfs, {
           station: args.station,
           date: args.date,
@@ -275,8 +286,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
       },
     },
     async (args) =>
-      respond(
-        gtfs,
+      answer((gtfs) =>
         findTripByNumber(gtfs, {
           trainNumber: args.train_number,
           date: args.date,
@@ -314,8 +324,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
       },
     },
     async (args) =>
-      respond(
-        gtfs,
+      answer((gtfs) =>
         findStationsNearby(gtfs, {
           lat: args.lat,
           lon: args.lon,
@@ -348,8 +357,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
       },
     },
     async (args) =>
-      respond(
-        gtfs,
+      answer((gtfs) =>
         searchStations(args.query, gtfs.stopsById, args.limit ?? 20),
       ),
   );
@@ -374,7 +382,9 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
       },
     },
     async (args) =>
-      respond(gtfs, exportIcs(gtfs, { tripId: args.trip_id, date: args.date })),
+      answer((gtfs) =>
+        exportIcs(gtfs, { tripId: args.trip_id, date: args.date }),
+      ),
   );
 
   server.registerTool(
@@ -383,13 +393,18 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
       title: "GTFS feed metadata",
       description:
         "Return the loaded feed's version, validity window, agency list, dataset " +
-        "counts, and any expiry warning. Identical payload to the zssk://feed/info " +
+        "counts, and any expiry warning, plus where and when this copy was " +
+        "downloaded and why the last refresh failed, if it did. Identical payload " +
+        "to the zssk://feed/info " +
         "resource — provided as a tool so agents without MCP-resource support can " +
         "still access it.",
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {},
     },
-    async () => respond(gtfs, buildFeedInfo(gtfs)),
+    async () => {
+      const feed = currentFeed();
+      return respond(feed.gtfs, buildFeedInfo(feed));
+    },
   );
 
   server.registerTool(
@@ -410,7 +425,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
         date: z.string().regex(DATE_REGEX).describe(SERVICE_DATE_DESCRIPTION),
       },
     },
-    async (args) => respond(gtfs, renderTripRoute(gtfs, { tripId: args.trip_id, date: args.date })),
+    async (args) => answer((gtfs) => renderTripRoute(gtfs, { tripId: args.trip_id, date: args.date })),
   );
 
   server.registerTool(
@@ -433,7 +448,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
           .describe("Month as YYYY-MM, e.g. '2026-04'."),
       },
     },
-    async (args) => respond(gtfs, renderServiceCalendar(gtfs, {
+    async (args) => answer((gtfs) => renderServiceCalendar(gtfs, {
       trainNumber: args.train_number,
       month: args.month,
     })),
@@ -455,7 +470,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
         date: z.string().regex(DATE_REGEX).describe("Date YYYY-MM-DD."),
       },
     },
-    async (args) => respond(gtfs, renderTimetableChart(gtfs, {
+    async (args) => answer((gtfs) => renderTimetableChart(gtfs, {
       station: args.station,
       date: args.date,
     })),
@@ -475,7 +490,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
         limit: z.number().int().min(1).max(50).optional().describe("Max rows. Default 10."),
       },
     },
-    async (args) => respond(gtfs, nextDeparturesFrom(gtfs, {
+    async (args) => answer((gtfs) => nextDeparturesFrom(gtfs, {
       station: args.station,
       limit: args.limit ?? 10,
     })),
@@ -496,7 +511,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
         date: z.string().regex(DATE_REGEX).describe(SERVICE_DATE_DESCRIPTION),
       },
     },
-    async (args) => respond(gtfs, getTripGeojson(gtfs, { tripId: args.trip_id, date: args.date })),
+    async (args) => answer((gtfs) => getTripGeojson(gtfs, { tripId: args.trip_id, date: args.date })),
   );
 
   server.registerTool(
@@ -515,7 +530,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
         date: z.string().regex(DATE_REGEX).describe(SERVICE_DATE_DESCRIPTION),
       },
     },
-    async (args) => respond(gtfs, compareTrips(gtfs, { tripIds: args.trip_ids, date: args.date })),
+    async (args) => answer((gtfs) => compareTrips(gtfs, { tripIds: args.trip_ids, date: args.date })),
   );
 
   server.registerTool(
@@ -537,7 +552,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
         max_transfers: z.union([z.literal(0), z.literal(1)]).optional().describe("0 = direct only (default), 1 = allow one change."),
       },
     },
-    async (args) => respond(gtfs, findReachableStations(gtfs, {
+    async (args) => answer((gtfs) => findReachableStations(gtfs, {
       from: args.from,
       date: args.date,
       departureAfter: args.departure_after ?? "00:00",
@@ -565,7 +580,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
         date: z.string().regex(DATE_REGEX).describe(SERVICE_DATE_DESCRIPTION),
       },
     },
-    async (args) => respondWithSvg(gtfs, renderTripMap(gtfs, {
+    async (args) => answerWithSvg((gtfs) => renderTripMap(gtfs, {
       tripId: args.trip_id,
       date: args.date,
     })),
@@ -590,7 +605,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
         max_transfers: z.union([z.literal(0), z.literal(1)]).optional().describe("0 = direct only, 1 = allow one change."),
       },
     },
-    async (args) => respondWithSvg(gtfs, renderReachableMap(gtfs, {
+    async (args) => answerWithSvg((gtfs) => renderReachableMap(gtfs, {
       from: args.from,
       date: args.date,
       departureAfter: args.departure_after ?? "00:00",
@@ -615,7 +630,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
       },
     },
     async (args) =>
-      respond(gtfs, checkDelay({ trainNumber: args.train_number })),
+      answer(() => checkDelay({ trainNumber: args.train_number })),
   );
 
   server.registerResource(
@@ -624,7 +639,8 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
     {
       title: "GTFS feed metadata",
       description:
-        "Feed version, validity, agencies, dataset sizes, expiry warning.",
+        "Feed version, validity, agencies, dataset sizes, expiry warning, " +
+        "download time and source, last failed refresh.",
       mimeType: "application/json",
     },
     async (uri) => ({
@@ -632,7 +648,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
         {
           uri: uri.href,
           mimeType: "application/json",
-          text: JSON.stringify(buildFeedInfo(gtfs), null, 2),
+          text: JSON.stringify(buildFeedInfo(currentFeed()), null, 2),
         },
       ],
     }),
