@@ -447,7 +447,8 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
         "Visualize the density of departures from a station across 24 hours as a " +
         "fixed-width chart (`HH ●●●●● (N)`). Skips terminus rows (pure arrivals). " +
         "Post-midnight GTFS times (>= 24:00) keep their bucket so the chart reflects " +
-        "actual same-service-day operations.",
+        "actual same-service-day operations. Trains of the previous service day " +
+        "that leave after midnight count in the early-morning hours.",
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         station: z.string().min(1).describe("Station name (fuzzy matched)."),
