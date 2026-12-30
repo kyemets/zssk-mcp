@@ -14,8 +14,18 @@ export type StationMatch =
   | Readonly<{ kind: "ambiguous"; candidates: ReadonlyArray<Station> }>
   | Readonly<{ kind: "none" }>;
 
-// Returns only the top-scoring tier (exact=3 > prefix=2 > substring=1); if
-// that tier has ≥2 members, surface all of them rather than guessing.
+// The name starts with the query and the query ends where a word does:
+// "zvolen" begins "zvolen mesto" and "poprad" begins "poprad-tatry", but
+// "zvolen" does not begin "zvolenska slatina". Both sides already normalized.
+export function beginsWithWords(name: string, query: string): boolean {
+  if (!name.startsWith(query)) return false;
+  const next = name[query.length];
+  return next === undefined || next === " " || next === "-";
+}
+
+// Returns only the top-scoring tier (exact=4 > whole words=3 > prefix=2 >
+// substring=1); if that tier has ≥2 members, surface all of them rather
+// than guessing.
 export function resolveStation(
   query: string,
   stops: ReadonlyMap<string, Station>,
@@ -28,7 +38,15 @@ export function resolveStation(
   for (const station of stops.values()) {
     const name = normalizeStationQuery(station.stopName);
     const score =
-      name === q ? 3 : name.startsWith(q) ? 2 : name.includes(q) ? 1 : 0;
+      name === q
+        ? 4
+        : beginsWithWords(name, q)
+          ? 3
+          : name.startsWith(q)
+            ? 2
+            : name.includes(q)
+              ? 1
+              : 0;
     if (score === 0) continue;
     if (score > topScore) {
       topScore = score;

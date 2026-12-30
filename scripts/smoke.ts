@@ -597,6 +597,57 @@ async function main(): Promise<void> {
       `${plan.journeys.filter((j) => j.changes === 1).length} with a change`,
   );
 
+  // === plan_trip by the name of a town ===
+  console.log(`\n=== plan_trip  (Bratislava → Wien by town name, ${weekday}) ===`);
+  const toWien = {
+    ...toPresov,
+    to: "Wien",
+    departureAfter: "00:00",
+    limit: Number.POSITIVE_INFINITY,
+  };
+  const byTown = planTrip(gtfs, { ...toWien, from: "Bratislava" });
+  assert(byTown.status === "ok", `plan_trip by town status: ${byTown.status}`);
+  assert(
+    byTown.fromStations.length > 1 && byTown.toStations.length > 1,
+    `town names cover ${byTown.fromStations.length} and ${byTown.toStations.length} stations`,
+  );
+  // Every journey starts and ends at a station the names were said to
+  // cover, and no train is offered twice for calling at two of them.
+  for (const journey of byTown.journeys) {
+    const first = journey.legs[0];
+    const last = journey.legs[journey.legs.length - 1];
+    assert(last !== undefined, "a journey has a last leg");
+    assert(
+      byTown.fromStations.includes(first.fromStop),
+      `boarded at ${first.fromStop}, outside the town asked for`,
+    );
+    assert(
+      byTown.toStations.includes(last.toStop),
+      `left at ${last.toStop}, outside the town asked for`,
+    );
+  }
+  const directByTown = byTown.journeys
+    .filter((journey) => journey.changes === 0)
+    .map((journey) => `${journey.legs[0].tripId}@${journey.legs[0].serviceDate}`);
+  assert(
+    new Set(directByTown).size === directByTown.length,
+    `the same train is offered from more than one station of the town`,
+  );
+  // A town can only offer more than its main station does on its own.
+  const byMainStation = findConnection(gtfs, fc(toWien));
+  assert(
+    byMainStation.status === "ok",
+    `direct status from the main station: ${byMainStation.status}`,
+  );
+  assert(
+    directByTown.length >= byMainStation.connections.length,
+    `the town offers ${directByTown.length} direct trains, its main station alone ${byMainStation.connections.length}`,
+  );
+  console.log(
+    `direct: ${directByTown.length} from the town, ${byMainStation.connections.length} from ${toWien.from} alone; ` +
+      `boarded at ${[...new Set(byTown.journeys.map((j) => j.legs[0].fromStop))].join(", ")}`,
+  );
+
   // === find_trip_by_number (enriched) ===
   console.log(`\n=== find_trip_by_number  ("Ex 603", ${weekday}) ===`);
   const byNumber = findTripByNumber(gtfs, {

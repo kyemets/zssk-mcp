@@ -119,6 +119,18 @@ earlier and arrives no later. Journeys of both kinds share one shape:
 `changes`, total duration and one or two legs. The two older tools stay for
 narrower questions. Covered offline by `scripts/plan-trip.test.ts`.
 
+### Searching by town
+
+`plan_trip`, `find_connection` and `find_connection_with_transfer` take the
+name of a town as `from` or `to`. A name that several stations within 15 km
+begin with stands for all of them, so `Bratislava` no longer comes back as
+ambiguous and trains from Petržalka or Nové Mesto are not lost by picking
+the main station. A train calling at several of the town's stations is
+offered once; the answer lists the stations the name covered and each leg
+names the one used. Station matching now prefers whole words, so `Zvolen`
+no longer drags in `Zvolenská Slatina`. Covered offline by
+`scripts/places.test.ts`.
+
 ---
 
 ## ✅ Done earlier
