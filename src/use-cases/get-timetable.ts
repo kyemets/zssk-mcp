@@ -9,6 +9,12 @@ import {
   boardingServiceDays,
 } from "./service-calendar.js";
 import { matchesTrainTypes, normalizeTrainTypes } from "./train-category.js";
+import {
+  knownLines,
+  linesBetween,
+  resolveLine,
+  type TrainLine,
+} from "./train-lines.js";
 
 export type GetTimetableInput = Readonly<{
   station: string;
@@ -17,6 +23,7 @@ export type GetTimetableInput = Readonly<{
   operator: string | null;
   trainTypes: ReadonlyArray<string> | null;
   wheelchairOnly: boolean;
+  line: string | null;
 }>;
 
 export type Departure = Readonly<{
@@ -26,6 +33,8 @@ export type Departure = Readonly<{
   serviceDate: string;
   trainNumber: string;
   trainName: string | null;
+  // The line number the train leaves this station under, if it has one here.
+  lines: ReadonlyArray<TrainLine>;
   agency: string;
   headsign: string;
   departureTime: string;
@@ -51,6 +60,11 @@ export type GetTimetableResult =
   | Readonly<{
       status: "no_match_operator";
       operator: string;
+      available: ReadonlyArray<string>;
+    }>
+  | Readonly<{
+      status: "no_match_line";
+      line: string;
       available: ReadonlyArray<string>;
     }>
   | Readonly<{
@@ -97,6 +111,15 @@ export function getTimetable(
     };
   }
 
+  const wantedLine = resolveLine(gtfs, input.line);
+  if (wantedLine === "no_match") {
+    return {
+      status: "no_match_line",
+      line: input.line ?? "",
+      available: knownLines(gtfs),
+    };
+  }
+
   const allowedTypes = normalizeTrainTypes(input.trainTypes);
   const stopTimes = gtfs.stopTimesByStop.get(match.station.stopId) ?? [];
   const departures: Departure[] = [];
@@ -124,6 +147,21 @@ export function getTimetable(
         continue;
       if (!matchesTrainTypes(route, allowedTypes)) continue;
 
+      // A board shows what the train is called as it leaves, so only the
+      // stretch to its next stop counts: where a train changes its line here,
+      // that is the new one.
+      const nextStop = tripStops?.find(
+        (other) => other.stopSequence > st.stopSequence,
+      );
+      const lines = nextStop
+        ? linesBetween(gtfs, {
+            tripId: trip.tripId,
+            fromSequence: st.stopSequence,
+            toSequence: nextStop.stopSequence,
+          })
+        : [];
+      if (wantedLine && !lines.some((l) => l.line === wantedLine)) continue;
+
       const trainNumber = (
         route?.shortName ||
         trip.shortName ||
@@ -138,6 +176,7 @@ export function getTimetable(
         serviceDate: day.isoDate,
         trainNumber,
         trainName: route?.longName ? route.longName : null,
+        lines,
         agency: agencyName,
         headsign: trip.headsign,
         departureTime: toClock(departureMinutes),

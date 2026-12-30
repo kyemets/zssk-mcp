@@ -8,6 +8,7 @@ import {
 import { buildBookingLink, type BookingLink } from "./booking-link.js";
 import { detectBorderCrossing } from "./border-crossing.js";
 import { buildBadges, type Badge } from "./badges.js";
+import { linesBetween, type TrainLine } from "./train-lines.js";
 
 export type FindTripByNumberInput = Readonly<{
   trainNumber: string;
@@ -28,6 +29,8 @@ export type TripDetails = Readonly<{
   tripId: string;
   trainNumber: string;
   trainName: string | null;
+  // Every stretch of the route that has a line number.
+  lines: ReadonlyArray<TrainLine>;
   agency: string;
   headsign: string;
   fromStop: string;
@@ -116,6 +119,11 @@ export function findTripByNumber(
       tripId: trip.tripId,
       trainNumber: (route?.shortName || trip.shortName || trip.tripId).trim(),
       trainName: route?.longName ? route.longName : null,
+      lines: linesBetween(gtfs, {
+        tripId: trip.tripId,
+        fromSequence: firstStop.stopSequence,
+        toSequence: lastStop.stopSequence,
+      }),
       agency: agencyName,
       headsign: trip.headsign,
       fromStop: fromName,

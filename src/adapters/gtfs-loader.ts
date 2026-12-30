@@ -20,6 +20,7 @@ import type { StopTime } from "../entities/stop-time.js";
 import type { Service } from "../entities/service.js";
 import type { Route } from "../entities/route.js";
 import type { Agency } from "../entities/agency.js";
+import type { LineSection } from "../entities/line-section.js";
 
 // The ŽSR national feed covers every passenger-rail operator in Slovakia
 // (ZSSK, RegioJet, Leo Express, …), not just ZSSK.
@@ -388,6 +389,36 @@ function parseFeedInfo(): FeedInfo {
   };
 }
 
+// trip_lines.txt is ŽSR's own addition to GTFS. A feed without it is still a
+// complete timetable, just one without line numbers.
+function parseLineSections(): Map<string, LineSection[]> {
+  const out = new Map<string, LineSection[]>();
+  if (!existsSync(join(EXTRACT_DIR, "trip_lines.txt"))) return out;
+
+  for (const row of readCsv("trip_lines.txt")) {
+    const section: LineSection = {
+      line: required(row, "line_name", "trip_lines.txt"),
+      network: required(row, "network_name", "trip_lines.txt"),
+      fromStopId: required(row, "from_stop_id", "trip_lines.txt"),
+      toStopId: required(row, "to_stop_id", "trip_lines.txt"),
+      fromSequence: Number(required(row, "from_stop_sequence", "trip_lines.txt")),
+      toSequence: Number(required(row, "to_stop_sequence", "trip_lines.txt")),
+    };
+    // A train that only touches a network at one station is listed with a
+    // stretch of zero length. Nobody can ride it, so it names no line.
+    if (section.fromSequence >= section.toSequence) continue;
+
+    const tripId = required(row, "trip_id", "trip_lines.txt");
+    const sections = out.get(tripId) ?? [];
+    sections.push(section);
+    out.set(tripId, sections);
+  }
+
+  for (const sections of out.values())
+    sections.sort((a, b) => a.fromSequence - b.fromSequence);
+  return out;
+}
+
 // The feed for a server that is starting: the cached copy while it is less
 // than a day old, otherwise a new download.
 export async function loadGtfs(): Promise<LoadedFeed> {
@@ -423,6 +454,7 @@ function readCachedFeed(lastRefreshFailure: RefreshFailure | null): LoadedFeed {
   const agenciesById = parseAgencies();
   const { byTrip, byStop } = parseStopTimes();
   const servicesById = parseServices();
+  const lineSectionsByTrip = parseLineSections();
   const feedInfo = parseFeedInfo();
 
   const stopTimeCount = Array.from(byTrip.values()).reduce(
@@ -433,6 +465,7 @@ function readCachedFeed(lastRefreshFailure: RefreshFailure | null): LoadedFeed {
     `[gtfs] loaded: stops=${stopsById.size} trips=${tripsById.size} ` +
       `routes=${routesById.size} agencies=${agenciesById.size} ` +
       `stopTimes=${stopTimeCount} services=${servicesById.size} ` +
+      `tripsWithLines=${lineSectionsByTrip.size} ` +
       `feedVersion=${feedInfo.version} validity=${feedInfo.startDate}→${feedInfo.endDate}`,
   );
 
@@ -445,6 +478,7 @@ function readCachedFeed(lastRefreshFailure: RefreshFailure | null): LoadedFeed {
       stopTimesByTrip: byTrip,
       stopTimesByStop: byStop,
       servicesById,
+      lineSectionsByTrip,
       feedVersion: feedInfo.version,
       feedStartDate: feedInfo.startDate,
       feedEndDate: feedInfo.endDate,

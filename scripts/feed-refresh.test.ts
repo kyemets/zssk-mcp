@@ -30,6 +30,7 @@ function feedCopy(
       stopTimesByTrip: new Map(),
       stopTimesByStop: new Map(),
       servicesById: new Map(),
+      lineSectionsByTrip: new Map(),
       feedVersion: input.version,
       feedStartDate: "20261213",
       feedEndDate: "20271211",

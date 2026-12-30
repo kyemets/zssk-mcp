@@ -86,6 +86,20 @@ instead of the live list.
 
 ---
 
+## ✅ Added after v8
+
+### Lines and networks
+
+Results now say which line a train runs under (`S50`, `R10`) and in which
+regional transport system, read from the feed's `trip_lines.txt`. A line
+applies to a stretch of the route rather than to the whole train, and the
+same name in two systems is two lines, so every entry carries its network
+and the stations it runs between. `find_connection` and `get_timetable`
+take a `line` filter; the new `list_lines` tool lists the lines by system
+or by station. Covered offline by `scripts/lines.test.ts`.
+
+---
+
 ## ✅ Done earlier
 
 ### v7 — reachability and geo

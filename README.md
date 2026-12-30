@@ -76,6 +76,7 @@ src/
     service.ts
     route.ts
     agency.ts
+    line-section.ts                (a stretch of a train's route under a line number)
     gtfs-index.ts
   use-cases/        pure logic over a GtfsIndex
     resolve-station.ts
@@ -105,6 +106,8 @@ src/
     get-timetable.ts
     check-delay.ts
     keep-feed-fresh.ts             (when a running server replaces its copy of the feed)
+    train-lines.ts                 (line numbers a train carries on a stretch)
+    list-lines.ts                  (lines of the regional transport systems)
   adapters/         external-world concerns
     gtfs-loader.ts  (download + cache + parse)
     mcp-server.ts   (MCP SDK wiring)
@@ -114,6 +117,7 @@ scripts/
   overnight.test.ts   offline checks for trains across midnight (hand-built feed)
   feed-download.test.ts   offline checks for fetching the feed (faked catalog and file host)
   feed-refresh.test.ts    offline checks for refreshing the feed while running (faked clock)
+  lines.test.ts           offline checks for line numbers and networks (hand-built feed)
 .cache/             ignored by git — GTFS zip and extracted files
 ```
 
@@ -142,6 +146,7 @@ scripts/
 | `find_reachable_stations` | Stations reachable within N minutes (direct, optionally with 1 transfer). | v7 |
 | `render_trip_map` | Self-contained SVG map of a trip's route (uses GTFS `route_color`). | v8 |
 | `render_reachable_map` | Isochrone-style SVG: dots colored green→red by travel time from origin. | v8 |
+| `list_lines` | Line numbers (S50, R10, …) of the regional transport systems, by system or by station. | after v8 |
 | `check_delay` | Real-time delay lookup. Returns `not_implemented` — pending source decision. | v1 stub |
 
 All query tools are marked `readOnly`, non-destructive, idempotent, and
@@ -344,6 +349,34 @@ Applies to `find_connection`, `find_connection_with_transfer`,
 </details>
 
 <details>
+<summary><strong>Lines and networks</strong></summary>
+<br>
+
+Around Bratislava, Žilina and in the east, trains also run under a line
+number of the regional integrated transport system: `S50`, `R10`. The feed
+carries these in `trip_lines.txt`, ŽSR's own addition to GTFS.
+
+- Every connection, leg, departure and looked-up trip carries **`lines`**:
+  the line, its network, and the stations between which the train runs
+  under it. A connection lists the lines on the stretch you ride; a
+  departure, the line the train leaves that station under; a trip looked up
+  by number, every stretch.
+- **A line belongs to part of a route, not to a train.** `R 703` is `R50`
+  from Bratislava to Trnava (IDS BK) and again from Považská Bystrica to
+  Žilina (IDS PLUS), with no line in between. A train can also change its
+  line on the way, and about four in ten trains have none.
+- **A name is unique only within its network.** `S1` near Žilina and `S1`
+  in the east are different lines, which is why the network is always shown.
+- **`line`** on `find_connection` and `get_timetable` keeps only trains under
+  that line (`"s50"` and `"S 50"` both work). An unknown one returns
+  `no_match_line` with the lines that exist.
+- **`list_lines`** lists the lines by network with terminals, number of
+  stations and number of trains; `station` narrows it to lines calling
+  there, `network` to one system (`"východ"` is enough).
+
+</details>
+
+<details>
 <summary><strong>Station matching</strong></summary>
 <br>
 
@@ -403,7 +436,7 @@ Subsequent starts reuse the cache if it's less than 24 hours old.
   answer (default `30000`).
 
 ```bash
-npm test            # offline checks: hand-built feed, faked feed download (no network)
+npm test            # offline checks: hand-built feeds, faked feed download (no network)
 npm run smoke       # the above, then a smoke test against live data
 npm run typecheck   # tsc --noEmit, strict mode
 ```
@@ -481,6 +514,7 @@ claude mcp list
 - Ambiguous station (`from: "Bratislava"`) → expect `status: "ambiguous"` with candidates.
 - Diacritic-free input (`station: "Zilina"`) → resolves to `Žilina`.
 - Unknown `operator` value → `no_match_operator` with the agency list.
+- `line: "S50"` from Bratislava hl.st. to Trnava → only S50 trains; `line: "S99"` → `no_match_line`.
 - `find_connection_with_transfer` between cities with no direct train — verify 5 min ≤ wait ≤ 180 min.
 - Weekend / past date → `serviceRunsOn` filters correctly.
 - `ZSSK_GTFS_REFRESH=1 npm run dev` → forces a zip re-download.
