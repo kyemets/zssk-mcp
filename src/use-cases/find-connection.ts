@@ -40,6 +40,7 @@ export type FindConnectionInput = Readonly<{
   wheelchairOnly: boolean;
   sortBy: SortBy;
   line: string | null;
+  limit: number;
 }>;
 
 export type Connection = Readonly<{
@@ -103,7 +104,6 @@ export type FindConnectionResult =
       feedEndDate: string;
     }>;
 
-const MAX_CONNECTIONS = 20;
 
 export function findConnection(
   gtfs: GtfsIndex,
@@ -284,7 +284,7 @@ export function findConnection(
     to: toMatch.station.stopName,
     via: viaStopName,
     sortBy: input.sortBy,
-    connections: connections.slice(0, MAX_CONNECTIONS),
+    connections: connections.slice(0, input.limit),
   };
 }
 

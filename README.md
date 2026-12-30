@@ -108,6 +108,7 @@ src/
     keep-feed-fresh.ts             (when a running server replaces its copy of the feed)
     train-lines.ts                 (line numbers a train carries on a stretch)
     list-lines.ts                  (lines of the regional transport systems)
+    plan-trip.ts                   (direct trains and journeys with a change in one answer)
   adapters/         external-world concerns
     gtfs-loader.ts  (download + cache + parse)
     mcp-server.ts   (MCP SDK wiring)
@@ -118,6 +119,7 @@ scripts/
   feed-download.test.ts   offline checks for fetching the feed (faked catalog and file host)
   feed-refresh.test.ts    offline checks for refreshing the feed while running (faked clock)
   lines.test.ts           offline checks for line numbers and networks (hand-built feed)
+  plan-trip.test.ts       offline checks for journeys with a change and the single search (hand-built feeds)
 .cache/             ignored by git — GTFS zip and extracted files
 ```
 
@@ -129,8 +131,9 @@ scripts/
 
 | Tool | Purpose | Since |
 | --- | --- | --- |
+| `plan_trip` | Direct trains and journeys with one change in one list — the place to start. | after v8 |
 | `find_connection` | **Direct** train connections between two stations on a given date. | v1 |
-| `find_connection_with_transfer` | Two-leg train connections via a single transfer (5 min ≤ wait ≤ 180 min). | v2 |
+| `find_connection_with_transfer` | Journeys with exactly one change (5 min ≤ wait ≤ 180 min). | v2 |
 | `get_timetable` | Departures from a station on a given date. | v1 |
 | `find_trip_by_number` | Full stop list for a train identified by human number (`Ex 603`, `R 681`). | v3 |
 | `find_stations_nearby` | Stations within a radius of a lat/lon, sorted by distance (haversine). | v3 |
@@ -157,8 +160,8 @@ automated pipelines without extra confirmations.
 <summary><strong>Operator filter (v2)</strong></summary>
 <br>
 
-`find_connection`, `find_connection_with_transfer` and `get_timetable` all
-accept an optional `operator` argument. Accepted values: agency-name
+`plan_trip`, `find_connection`, `find_connection_with_transfer` and
+`get_timetable` all accept an optional `operator` argument. Accepted values: agency-name
 substrings (e.g. `RegioJet`, `Leo Express`) or short codes (`ZSSK`, `RJ`,
 `LE`, `Trezka`). Unknown values return a `no_match_operator` response with
 the list of available agencies, rather than silently returning nothing.
@@ -192,8 +195,8 @@ Refresh with `ZSSK_GTFS_REFRESH=1` ahead of the December grafikon switchover.
 <summary><strong>via, arrive_by, wheelchair_only (v4)</strong></summary>
 <br>
 
-`find_connection` and `find_connection_with_transfer` take three more
-optional arguments:
+`plan_trip`, `find_connection` and `find_connection_with_transfer` take
+three more optional arguments:
 
 - **`via: string`** — intermediate station the journey must pass through
   (fuzzy-matched). For direct search, the trip must visit via strictly
@@ -214,8 +217,8 @@ optional arguments:
 <summary><strong>Date-out-of-range status (v4)</strong></summary>
 <br>
 
-Every date-taking tool (`find_connection`, `find_connection_with_transfer`,
-`get_timetable`, `find_trip_by_number`) now returns
+Every date-taking tool (`plan_trip`, `find_connection`,
+`find_connection_with_transfer`, `get_timetable`, `find_trip_by_number`) now returns
 `{ status: "date_out_of_range", feedStartDate, feedEndDate }` when the
 requested date falls outside the feed's validity window — instead of
 silently returning an empty list that looks like "no trains".
@@ -226,7 +229,8 @@ silently returning an empty list that looks like "no trains".
 <summary><strong>sort_by, booking deep-links, international (v5)</strong></summary>
 <br>
 
-- **`sort_by`** on `find_connection` and `find_connection_with_transfer`:
+- **`sort_by`** on `plan_trip`, `find_connection` and
+  `find_connection_with_transfer`:
   `"earliest_departure"` (default), `"earliest_arrival"` (when you actually
   arrive), or `"shortest_trip"` (total travel time).
 - Every connection / leg / trip result now carries a **`booking`** object
@@ -342,7 +346,7 @@ evening and calls at your station at `00:22`.
 - A change may wait across midnight: the onward train can belong to the
   day before, the same day, or the next one.
 
-Applies to `find_connection`, `find_connection_with_transfer`,
+Applies to `plan_trip`, `find_connection`, `find_connection_with_transfer`,
 `get_timetable`, `next_departures_from`, `render_timetable_chart`,
 `find_reachable_stations` and `render_reachable_map`.
 
@@ -373,6 +377,37 @@ carries these in `trip_lines.txt`, ŽSR's own addition to GTFS.
 - **`list_lines`** lists the lines by network with terminals, number of
   stations and number of trains; `station` narrows it to lines calling
   there, `network` to one system (`"východ"` is enough).
+
+</details>
+
+<details>
+<summary><strong>Planning a trip</strong></summary>
+<br>
+
+`plan_trip` answers "how do I get from A to B" in one call: direct trains
+and journeys with one change, in one list, at most 20 of them.
+
+- **Every direct train is listed**, even a slow one that changing trains
+  would overtake.
+- **A journey with a change is listed only when nothing beats it**: no other
+  journey, direct or not, leaves no earlier and arrives no later. A tie
+  goes to the direct train.
+- **Two trains are offered once.** When they share several stations, any of
+  them would do for the change; the one with the longest wait is given,
+  since the arrival is the same and the slack is the largest.
+- Each journey carries `changes` (0 or 1), `totalDurationMinutes` and one
+  or two `legs`; with a change also `transferAt` and `transferWaitMinutes`.
+  Legs have the same fields wherever they appear.
+- It takes the arguments of `find_connection` except `line`.
+
+`find_connection_with_transfer` follows the same two rules among journeys
+with a change, and searches every pair of trains rather than stopping at a
+fixed number. On Banská Bystrica – Košice, which has no direct train, that
+is eleven journeys spread from 04:50 to 18:50.
+
+The older tools stay for narrower questions: `find_connection` for direct
+trains only or a line filter, `find_connection_with_transfer` for journeys
+with a change only.
 
 </details>
 
@@ -516,6 +551,7 @@ claude mcp list
 - Unknown `operator` value → `no_match_operator` with the agency list.
 - `line: "S50"` from Bratislava hl.st. to Trnava → only S50 trains; `line: "S99"` → `no_match_line`.
 - `find_connection_with_transfer` between cities with no direct train — verify 5 min ≤ wait ≤ 180 min.
+- `plan_trip` between cities with both kinds of journey (Kúty → Trnava) → direct trains and changes interleaved by time, no change that a direct train beats.
 - Weekend / past date → `serviceRunsOn` filters correctly.
 - `ZSSK_GTFS_REFRESH=1 npm run dev` → forces a zip re-download.
 - Terminus stops don't leak into `get_timetable` as phantom departures.

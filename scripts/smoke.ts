@@ -21,6 +21,7 @@ import { renderTripMap } from "../src/use-cases/render-trip-map.js";
 import { renderReachableMap } from "../src/use-cases/render-reachable-map.js";
 import { getTimetable } from "../src/use-cases/get-timetable.js";
 import { listLines } from "../src/use-cases/list-lines.js";
+import { planTrip } from "../src/use-cases/plan-trip.js";
 import { checkDelay } from "../src/use-cases/check-delay.js";
 import { resolveAgencies } from "../src/use-cases/resolve-agency.js";
 import { trainCategory } from "../src/use-cases/train-category.js";
@@ -84,6 +85,7 @@ function fc(
     wheelchairOnly: false,
     sortBy: "earliest_departure" as SortBy,
     line: null,
+    limit: 20,
     ...overrides,
   };
 }
@@ -492,7 +494,7 @@ async function main(): Promise<void> {
   console.log(
     `\n=== find_connection_with_transfer  (Bratislava → Prešov, ${weekday}) ===`,
   );
-  const transfers = findConnectionWithTransfer(gtfs, {
+  const toPresov = {
     from: "Bratislava hl.st.",
     to: "Prešov",
     date: weekday,
@@ -502,9 +504,35 @@ async function main(): Promise<void> {
     trainTypes: null,
     via: null,
     wheelchairOnly: false,
-    sortBy: "earliest_arrival",
-  });
+    sortBy: "earliest_arrival" as SortBy,
+    limit: 20,
+  };
+  const transfers = findConnectionWithTransfer(gtfs, toPresov);
   assert(transfers.status === "ok", `transfers status: ${transfers.status}`);
+
+  // Whatever the feed holds, the answer must not repeat itself: one journey
+  // per pair of trains, and none that another one in the answer beats.
+  // Clock strings are zero-padded, so they compare the way times do.
+  const trainPairs = transfers.itineraries.map((itinerary) =>
+    itinerary.legs.map((leg) => `${leg.tripId}@${leg.serviceDate}`).join(">"),
+  );
+  assert(
+    new Set(trainPairs).size === trainPairs.length,
+    `the same two trains are offered more than once`,
+  );
+  for (const itinerary of transfers.itineraries) {
+    const beaten = transfers.itineraries.some(
+      (other) =>
+        other.departureTime >= itinerary.departureTime &&
+        other.arrivalTime <= itinerary.arrivalTime &&
+        (other.departureTime > itinerary.departureTime ||
+          other.arrivalTime < itinerary.arrivalTime),
+    );
+    assert(
+      !beaten,
+      `change at ${itinerary.transferAt} (${itinerary.departureTime}→${itinerary.arrivalTime}) is beaten by another journey in the same answer`,
+    );
+  }
   if (transfers.itineraries.length > 0) {
     const firstItin = transfers.itineraries[0];
     assert(firstItin !== undefined, "itinerary[0] present");
@@ -525,6 +553,49 @@ async function main(): Promise<void> {
       `count=${transfers.itineraries.length}, first via ${firstItin.transferAt} (wait ${firstItin.transferWaitMinutes} min, total ${firstItin.totalDurationMinutes} min)`,
     );
   }
+
+  // === plan_trip ===
+  console.log(`\n=== plan_trip  (Bratislava → Prešov, ${weekday}) ===`);
+  const plan = planTrip(gtfs, toPresov);
+  assert(plan.status === "ok", `plan_trip status: ${plan.status}`);
+  const everyDirect = findConnection(
+    gtfs,
+    fc({ ...toPresov, limit: Number.POSITIVE_INFINITY }),
+  );
+  assert(everyDirect.status === "ok", `direct status: ${everyDirect.status}`);
+  for (const journey of plan.journeys) {
+    assert(
+      journey.legs.length === journey.changes + 1,
+      `a journey with ${journey.changes} changes has ${journey.legs.length} legs`,
+    );
+    if (journey.changes === 0) continue;
+    const beaten = everyDirect.connections.some(
+      (train) =>
+        train.departureTime >= journey.departureTime &&
+        train.arrivalTime <= journey.arrivalTime,
+    );
+    assert(
+      !beaten,
+      `plan_trip offers a change at ${journey.transferAt} (${journey.departureTime}→${journey.arrivalTime}) that a direct train beats`,
+    );
+  }
+  // The planner can do no better and no worse than the better of the two
+  // searches it is made of.
+  const bestArrival = [
+    everyDirect.connections[0]?.arrivalTime,
+    transfers.itineraries[0]?.arrivalTime,
+  ]
+    .filter((time) => time !== undefined)
+    .sort()[0];
+  assert(
+    plan.journeys[0]?.arrivalTime === bestArrival,
+    `plan_trip's earliest arrival is ${plan.journeys[0]?.arrivalTime}, the searches' is ${bestArrival}`,
+  );
+  console.log(
+    `count=${plan.journeys.length}: ` +
+      `${plan.journeys.filter((j) => j.changes === 0).length} direct, ` +
+      `${plan.journeys.filter((j) => j.changes === 1).length} with a change`,
+  );
 
   // === find_trip_by_number (enriched) ===
   console.log(`\n=== find_trip_by_number  ("Ex 603", ${weekday}) ===`);

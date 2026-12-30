@@ -174,6 +174,7 @@ const ANY_TRAIN = {
   wheelchairOnly: false,
   sortBy: "earliest_departure",
   line: null,
+  limit: 20,
 } as const;
 
 function directConnections(
@@ -192,10 +193,14 @@ function directConnections(
 }
 
 function transferItineraries(
+  timetable: GtfsIndex,
   query: Partial<Parameters<typeof findConnectionWithTransfer>[1]> &
     Readonly<{ from: string; to: string; date: string }>,
 ) {
-  const result = findConnectionWithTransfer(feed, { ...ANY_TRAIN, ...query });
+  const result = findConnectionWithTransfer(timetable, {
+    ...ANY_TRAIN,
+    ...query,
+  });
   assert(result.status === "ok");
   return result.itineraries.map((it) => ({
     departs: it.departureTime,
@@ -289,9 +294,16 @@ test("departure histogram counts the previous service day's post-midnight depart
   assert.equal(result.byHour[8], 1);
 });
 
-test("transfer search boards an overnight first leg and changes onto either service day", () => {
+// Two trains leave Gama for Delta after the night train arrives: Wednesday's
+// first one at 01:15 and Tuesday's last one at 01:20. Only the sooner is
+// worth offering, so each is also checked on a night when the other does
+// not run.
+const withoutTrain = (tripId: string) =>
+  buildFeed(FIXTURE_TRIPS.filter((trip) => trip.tripId !== tripId));
+
+test("transfer search boards an overnight first leg and changes onto the searched day's train", () => {
   assert.deepEqual(
-    transferItineraries({ from: "Beta", to: "Delta", date: WED }),
+    transferItineraries(feed, { from: "Beta", to: "Delta", date: WED }),
     [
       {
         departs: "00:03",
@@ -304,6 +316,18 @@ test("transfer search boards an overnight first leg and changes onto either serv
           ["early-wed", WED, "01:15", "01:45"],
         ],
       },
+    ],
+  );
+});
+
+test("transfer search boards an overnight first leg and changes onto a train of the day before", () => {
+  assert.deepEqual(
+    transferItineraries(withoutTrain("early-wed"), {
+      from: "Beta",
+      to: "Delta",
+      date: WED,
+    }),
+    [
       {
         departs: "00:03",
         arrives: "01:50",
@@ -321,7 +345,7 @@ test("transfer search boards an overnight first leg and changes onto either serv
 
 test("transfer search continues past midnight onto the next service day's train", () => {
   assert.deepEqual(
-    transferItineraries({
+    transferItineraries(feed, {
       from: "Alfa",
       to: "Delta",
       date: TUE,
@@ -339,6 +363,19 @@ test("transfer search continues past midnight onto the next service day's train"
           ["early-wed", WED, "25:15", "25:45"],
         ],
       },
+    ],
+  );
+});
+
+test("transfer search continues past midnight onto a late train of the same service day", () => {
+  assert.deepEqual(
+    transferItineraries(withoutTrain("early-wed"), {
+      from: "Alfa",
+      to: "Delta",
+      date: TUE,
+      departureAfter: "23:00",
+    }),
+    [
       {
         departs: "23:40",
         arrives: "25:50",
