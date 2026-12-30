@@ -386,6 +386,25 @@ test("a full station name pins the search to that station", () => {
   );
 });
 
+test("a station name typed in full pins the search to that station", () => {
+  const result = directTrains(BROD, { from: "Brod hlavná stanica", to: "Zeta" });
+
+  assert.deepEqual(result.fromStations, ["Brod hl.st."]);
+  assert.deepEqual(
+    result.connections.map((c) => [c.trainNumber, c.fromStop]),
+    [
+      ["R 1", "Brod hl.st."],
+      ["R 3", "Brod hl.st."],
+    ],
+  );
+});
+
+test("a station typed with a space for its hyphen pins the search to that station", () => {
+  const result = directTrains(BROD, { from: "Brod Juh", to: "Zeta" });
+
+  assert.deepEqual(result.fromStations, ["Brod-Juh"]);
+});
+
 test("a station of the place can itself be the other end", () => {
   const result = directTrains(BROD, { from: "Brod", to: "Brod-Juh" });
 

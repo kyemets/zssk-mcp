@@ -2,9 +2,12 @@ import type { GtfsIndex } from "../entities/gtfs-index.js";
 import type { Station } from "../entities/station.js";
 import { haversineKm } from "./geo-distance.js";
 import {
-  beginsWithWords,
-  normalizeStationQuery,
+  fitOfName,
+  NAME_FIT,
+  NAME_WORD,
   resolveStation,
+  wordsOfName,
+  wordsOfStation,
 } from "./resolve-station.js";
 
 // What a typed name stands for in a route search: one station, or all the
@@ -28,15 +31,15 @@ export type PlaceMatch =
 const PLACE_RADIUS_KM = 15;
 
 export function resolvePlace(gtfs: GtfsIndex, typed: string): PlaceMatch {
-  const query = normalizeStationQuery(typed);
-  if (!query) return { kind: "none" };
+  const typedWords = wordsOfName(typed);
+  if (typedWords.length === 0) return { kind: "none" };
 
+  const fitOf = (station: Station) =>
+    fitOfName(wordsOfStation(station), typedWords);
   const callsAt = (station: Station) =>
     gtfs.stopTimesByStop.get(station.stopId)?.length ?? 0;
   const sharing = Array.from(gtfs.stopsById.values())
-    .filter((station) =>
-      beginsWithWords(normalizeStationQuery(station.stopName), query),
-    )
+    .filter((station) => fitOf(station) >= NAME_FIT.wholeWords)
     .sort(
       (a, b) =>
         callsAt(b) - callsAt(a) || a.stopName.localeCompare(b.stopName),
@@ -58,7 +61,7 @@ export function resolvePlace(gtfs: GtfsIndex, typed: string): PlaceMatch {
   // the name has to be near the busiest, or the name does not say which
   // town is meant.
   const named = sharing.filter(
-    (station) => normalizeStationQuery(station.stopName) === query,
+    (station) => fitOf(station) === NAME_FIT.wholeName,
   );
   const core = named.length > 0 ? named : sharing;
   const centre = core[0];
@@ -72,13 +75,20 @@ export function resolvePlace(gtfs: GtfsIndex, typed: string): PlaceMatch {
     ) <= PLACE_RADIUS_KM;
   if (!core.every(isNear)) return { kind: "ambiguous", candidates: core };
 
+  // The stations share as many words as were typed; the place is called by
+  // those words the way the feed writes them.
+  const wordEnds = Array.from(
+    centre.stopName.matchAll(NAME_WORD),
+    (word) => word.index + word[0].length,
+  );
+
   return {
     kind: "found",
     place: {
       name:
         named.length > 0
           ? centre.stopName
-          : centre.stopName.slice(0, query.length),
+          : centre.stopName.slice(0, wordEnds[typedWords.length - 1]),
       stations: [
         ...core,
         ...sharing.filter((station) => !core.includes(station) && isNear(station)),

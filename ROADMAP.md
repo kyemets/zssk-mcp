@@ -96,6 +96,17 @@ hours. It now tries every pair of trains, offers each pair once, and leaves
 out a journey when another leaves no earlier and arrives no later. Covered
 offline by `scripts/plan-trip.test.ts`.
 
+### Station names typed another way
+
+A typed name was compared with the feed's as one string, so anything
+spelled differently was not found: `Nové Mesto nad Váhom` (the feed writes
+`n.Váhom`), `Bratislava Petržalka` (the feed has a hyphen), `Bratislava
+hl. st.` (the feed has no space). Names are now compared word by word.
+Spaces, hyphens and dots only separate the words, and a word the feed cuts
+short with a dot stands for the longer word typed in its place. On the
+2026/27 feed all 135 names with a cut word are found when written out in
+full, in every tool. Covered offline by `scripts/station-names.test.ts`.
+
 ---
 
 ## ✅ Added after v8
