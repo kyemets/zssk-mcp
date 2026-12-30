@@ -105,7 +105,8 @@ src/
     mcp-server.ts   (MCP SDK wiring)
   main.ts           composition root
 scripts/
-  smoke.ts          smoke test + structural sanity assertions
+  smoke.ts            smoke test + structural sanity assertions
+  overnight.test.ts   offline checks for trains across midnight (hand-built feed)
 .cache/             ignored by git — GTFS zip and extracted files
 ```
 
@@ -311,6 +312,31 @@ open /tmp/zssk-trip-map.svg /tmp/zssk-reach-map.svg
 </details>
 
 <details>
+<summary><strong>Trains across midnight</strong></summary>
+<br>
+
+GTFS files a night train under the day it starts, with times past `24:00`.
+A search for a date therefore looks at two service days: the date's own,
+and the day before for whatever is still running after midnight. Asking
+for Wednesday shows the train that left its first station on Tuesday
+evening and calls at your station at `00:22`.
+
+- Times in a result are clocks on the searched date. The date's own trains
+  that run past midnight keep the GTFS form (`24:22` = 00:22 the next day).
+- Every connection, leg and departure carries **`serviceDate`** — the day
+  the train's timetable belongs to. Trip-based tools
+  (`render_trip_route`, `export_connection_as_ics`, `compare_trips`,
+  `get_trip_geojson`, `render_trip_map`) take that as their `date`.
+- A change may wait across midnight: the onward train can belong to the
+  day before, the same day, or the next one.
+
+Applies to `find_connection`, `find_connection_with_transfer`,
+`get_timetable`, `next_departures_from`, `render_timetable_chart`,
+`find_reachable_stations` and `render_reachable_map`.
+
+</details>
+
+<details>
 <summary><strong>Station matching</strong></summary>
 <br>
 
@@ -356,7 +382,8 @@ Subsequent starts reuse the cache if it's less than 24 hours old.
 Set `ZSSK_GTFS_REFRESH=1` in the environment to force a redownload.
 
 ```bash
-npm run smoke       # smoke test against live data
+npm test            # offline checks on a hand-built feed (no network)
+npm run smoke       # the above, then a smoke test against live data
 npm run typecheck   # tsc --noEmit, strict mode
 ```
 
@@ -373,6 +400,10 @@ Exercises every use-case directly in-process (no MCP transport):
 ```bash
 npm run smoke
 ```
+
+It runs `npm test` first: offline checks for trains across midnight on a
+small hand-built feed, so they don't depend on what the live timetable
+happens to contain.
 
 </details>
 

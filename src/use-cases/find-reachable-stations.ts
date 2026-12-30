@@ -1,7 +1,14 @@
 import type { GtfsIndex } from "../entities/gtfs-index.js";
 import type { Station } from "../entities/station.js";
 import { resolveStation } from "./resolve-station.js";
-import { serviceRunsOn, toGtfsDate, checkDateInRange, toMinutesGtfs } from "./service-calendar.js";
+import {
+  serviceRunsOn,
+  checkDateInRange,
+  toMinutesGtfs,
+  toClock,
+  boardingServiceDays,
+  onwardServiceDays,
+} from "./service-calendar.js";
 
 export type FindReachableInput = Readonly<{
   from: string;
@@ -68,8 +75,8 @@ export function findReachableStations(
     };
   }
 
-  const gtfsDate = toGtfsDate(input.date);
-  const afterTime = `${input.departureAfter}:00`;
+  const afterMinutes = toMinutesGtfs(input.departureAfter);
+  const leg2Days = onwardServiceDays(input.date);
   const fromId = fromMatch.station.stopId;
 
   // Keep the best (shortest duration) option per destination; later finds
@@ -77,67 +84,78 @@ export function findReachableStations(
   type Best = Readonly<{ durationMinutes: number; arrivalTime: string; viaTransfer: string | null }>;
   const best = new Map<string, Best>();
 
-  // Leg 1: every trip departing `from` on the target date.
-  for (const dep of gtfs.stopTimesByStop.get(fromId) ?? []) {
-    if (dep.departureTime < afterTime) continue;
+  // Leg 1: every trip that can be boarded at `from` on the target date.
+  for (const day of boardingServiceDays(input.date)) {
+    for (const dep of gtfs.stopTimesByStop.get(fromId) ?? []) {
+      const depMinutes = toMinutesGtfs(dep.departureTime) + day.offsetMinutes;
+      if (depMinutes < afterMinutes) continue;
 
-    const trip = gtfs.tripsById.get(dep.tripId);
-    if (!trip) continue;
-    if (!serviceRunsOn(gtfs, trip.serviceId, gtfsDate)) continue;
+      const trip = gtfs.tripsById.get(dep.tripId);
+      if (!trip) continue;
+      if (!serviceRunsOn(gtfs, trip.serviceId, day.gtfsDate)) continue;
 
-    const tripStops = gtfs.stopTimesByTrip.get(dep.tripId);
-    if (!tripStops) continue;
+      const tripStops = gtfs.stopTimesByTrip.get(dep.tripId);
+      if (!tripStops) continue;
 
-    const depMinutes = toMinutesGtfs(dep.departureTime);
+      for (const onward of tripStops) {
+        if (onward.stopSequence <= dep.stopSequence) continue;
+        if (onward.stopId === fromId) continue;
+        const arrivalMinutes = toMinutesGtfs(onward.arrivalTime) + day.offsetMinutes;
+        const duration = arrivalMinutes - depMinutes;
+        if (duration <= 0) continue;
+        if (duration > input.withinMinutes) break;
+        updateBest(best, onward.stopId, {
+          durationMinutes: duration,
+          arrivalTime: toClock(arrivalMinutes),
+          viaTransfer: null,
+        });
+      }
 
-    for (const onward of tripStops) {
-      if (onward.stopSequence <= dep.stopSequence) continue;
-      if (onward.stopId === fromId) continue;
-      const duration = toMinutesGtfs(onward.arrivalTime) - depMinutes;
-      if (duration <= 0) continue;
-      if (duration > input.withinMinutes) break;
-      updateBest(best, onward.stopId, {
-        durationMinutes: duration,
-        arrivalTime: onward.arrivalTime.slice(0, 5),
-        viaTransfer: null,
-      });
-    }
+      // Leg 2: for each intermediate on this trip, try an onward connection.
+      if (input.maxTransfers === 1) {
+        for (const intermediate of tripStops) {
+          if (intermediate.stopSequence <= dep.stopSequence) continue;
+          if (intermediate.stopId === fromId) continue;
+          const atIntermediateMinutes = toMinutesGtfs(intermediate.arrivalTime) + day.offsetMinutes;
+          const elapsedToHub = atIntermediateMinutes - depMinutes;
+          if (elapsedToHub >= input.withinMinutes) break;
 
-    // Leg 2: for each intermediate on this trip, try an onward connection.
-    if (input.maxTransfers === 1) {
-      for (const intermediate of tripStops) {
-        if (intermediate.stopSequence <= dep.stopSequence) continue;
-        if (intermediate.stopId === fromId) continue;
-        const atIntermediateMinutes = toMinutesGtfs(intermediate.arrivalTime);
-        const elapsedToHub = atIntermediateMinutes - depMinutes;
-        if (elapsedToHub >= input.withinMinutes) break;
+          for (const leg2Dep of gtfs.stopTimesByStop.get(intermediate.stopId) ?? []) {
+            if (leg2Dep.tripId === dep.tripId) continue;
 
-        for (const leg2Dep of gtfs.stopTimesByStop.get(intermediate.stopId) ?? []) {
-          if (leg2Dep.tripId === dep.tripId) continue;
-
-          const leg2DepMinutes = toMinutesGtfs(leg2Dep.departureTime);
-          const wait = leg2DepMinutes - atIntermediateMinutes;
-          if (wait < MIN_TRANSFER_MINUTES) continue;
-          if (leg2DepMinutes - depMinutes >= input.withinMinutes) break;
-
-          const leg2Trip = gtfs.tripsById.get(leg2Dep.tripId);
-          if (!leg2Trip) continue;
-          if (!serviceRunsOn(gtfs, leg2Trip.serviceId, gtfsDate)) continue;
-          const leg2Stops = gtfs.stopTimesByTrip.get(leg2Dep.tripId);
-          if (!leg2Stops) continue;
-
-          for (const onward of leg2Stops) {
-            if (onward.stopSequence <= leg2Dep.stopSequence) continue;
-            if (onward.stopId === fromId) continue;
-            const totalDuration = toMinutesGtfs(onward.arrivalTime) - depMinutes;
-            if (totalDuration <= 0) continue;
-            if (totalDuration > input.withinMinutes) break;
-            const interchangeName = gtfs.stopsById.get(intermediate.stopId)?.stopName ?? intermediate.stopId;
-            updateBest(best, onward.stopId, {
-              durationMinutes: totalDuration,
-              arrivalTime: onward.arrivalTime.slice(0, 5),
-              viaTransfer: interchangeName,
+            // The window between the earliest feasible change and the end
+            // of the budget is far shorter than a day, so at most one
+            // service day can put this departure inside it.
+            const leg2DepGtfsMinutes = toMinutesGtfs(leg2Dep.departureTime);
+            const leg2Day = leg2Days.find((candidate) => {
+              const leg2DepMinutes = leg2DepGtfsMinutes + candidate.offsetMinutes;
+              return (
+                leg2DepMinutes - atIntermediateMinutes >= MIN_TRANSFER_MINUTES &&
+                leg2DepMinutes - depMinutes < input.withinMinutes
+              );
             });
+            if (!leg2Day) continue;
+
+            const leg2Trip = gtfs.tripsById.get(leg2Dep.tripId);
+            if (!leg2Trip) continue;
+            if (!serviceRunsOn(gtfs, leg2Trip.serviceId, leg2Day.gtfsDate)) continue;
+            const leg2Stops = gtfs.stopTimesByTrip.get(leg2Dep.tripId);
+            if (!leg2Stops) continue;
+
+            for (const onward of leg2Stops) {
+              if (onward.stopSequence <= leg2Dep.stopSequence) continue;
+              if (onward.stopId === fromId) continue;
+              const arrivalMinutes = toMinutesGtfs(onward.arrivalTime) + leg2Day.offsetMinutes;
+              const totalDuration = arrivalMinutes - depMinutes;
+              if (totalDuration <= 0) continue;
+              if (totalDuration > input.withinMinutes) break;
+              const interchangeName = gtfs.stopsById.get(intermediate.stopId)?.stopName ?? intermediate.stopId;
+              updateBest(best, onward.stopId, {
+                durationMinutes: totalDuration,
+                arrivalTime: toClock(arrivalMinutes),
+                viaTransfer: interchangeName,
+              });
+            }
           }
         }
       }

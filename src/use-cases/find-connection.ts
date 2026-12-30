@@ -4,9 +4,10 @@ import { resolveStation } from "./resolve-station.js";
 import { resolveAgencies } from "./resolve-agency.js";
 import {
   serviceRunsOn,
-  toGtfsDate,
   checkDateInRange,
   toMinutesGtfs,
+  toClock,
+  boardingServiceDays,
 } from "./service-calendar.js";
 import { matchesTrainTypes, normalizeTrainTypes } from "./train-category.js";
 import { buildBookingLink, type BookingLink } from "./booking-link.js";
@@ -36,6 +37,9 @@ export type FindConnectionInput = Readonly<{
 
 export type Connection = Readonly<{
   tripId: string;
+  // Day the train's timetable belongs to — the day before `date` for a train
+  // that started before midnight. Trip-based tools take this as their `date`.
+  serviceDate: string;
   trainNumber: string;
   trainName: string | null;
   agency: string;
@@ -147,9 +151,8 @@ export function findConnection(
     };
   }
 
-  const gtfsDate = toGtfsDate(input.date);
-  const afterTime = `${input.departureAfter}:00`;
-  const arriveByTime = input.arriveBy ? `${input.arriveBy}:00` : null;
+  const afterMinutes = toMinutesGtfs(input.departureAfter);
+  const arriveByMinutes = input.arriveBy ? toMinutesGtfs(input.arriveBy) : null;
   const fromId = fromMatch.station.stopId;
   const toId = toMatch.station.stopId;
   const allowedTypes = normalizeTrainTypes(input.trainTypes);
@@ -157,82 +160,88 @@ export function findConnection(
   const departures = gtfs.stopTimesByStop.get(fromId) ?? [];
   const connections: Connection[] = [];
 
-  for (const depart of departures) {
-    if (depart.departureTime < afterTime) continue;
+  for (const day of boardingServiceDays(input.date)) {
+    for (const depart of departures) {
+      const departMinutes =
+        toMinutesGtfs(depart.departureTime) + day.offsetMinutes;
+      if (departMinutes < afterMinutes) continue;
 
-    const trip = gtfs.tripsById.get(depart.tripId);
-    if (!trip) continue;
-    if (!serviceRunsOn(gtfs, trip.serviceId, gtfsDate)) continue;
-    if (input.wheelchairOnly && trip.wheelchairAccessible !== 1) continue;
+      const trip = gtfs.tripsById.get(depart.tripId);
+      if (!trip) continue;
+      if (!serviceRunsOn(gtfs, trip.serviceId, day.gtfsDate)) continue;
+      if (input.wheelchairOnly && trip.wheelchairAccessible !== 1) continue;
 
-    const route = gtfs.routesById.get(trip.routeId);
-    if (allowedAgencyIds && !(route && allowedAgencyIds.has(route.agencyId)))
-      continue;
-    if (!matchesTrainTypes(route, allowedTypes)) continue;
+      const route = gtfs.routesById.get(trip.routeId);
+      if (allowedAgencyIds && !(route && allowedAgencyIds.has(route.agencyId)))
+        continue;
+      if (!matchesTrainTypes(route, allowedTypes)) continue;
 
-    const tripStops = gtfs.stopTimesByTrip.get(depart.tripId);
-    if (!tripStops) continue;
-    const arrival = tripStops.find(
-      (st) => st.stopId === toId && st.stopSequence > depart.stopSequence,
-    );
-    if (!arrival) continue;
-    if (arriveByTime && arrival.arrivalTime > arriveByTime) continue;
-
-    if (viaStopId) {
-      const viaHit = tripStops.some(
-        (st) =>
-          st.stopId === viaStopId &&
-          st.stopSequence > depart.stopSequence &&
-          st.stopSequence < arrival.stopSequence,
+      const tripStops = gtfs.stopTimesByTrip.get(depart.tripId);
+      if (!tripStops) continue;
+      const arrival = tripStops.find(
+        (st) => st.stopId === toId && st.stopSequence > depart.stopSequence,
       );
-      if (!viaHit) continue;
-    }
+      if (!arrival) continue;
+      const arrivalMinutes =
+        toMinutesGtfs(arrival.arrivalTime) + day.offsetMinutes;
+      if (arriveByMinutes !== null && arrivalMinutes > arriveByMinutes)
+        continue;
 
-    const trainNumber = (
-      route?.shortName ||
-      trip.shortName ||
-      trip.tripId
-    ).trim();
-    const trainName = route?.longName ? route.longName : null;
-    const agency = route ? gtfs.agenciesById.get(route.agencyId) : undefined;
-    const agencyName = agency?.agencyName ?? "";
-    const duration =
-      toMinutesGtfs(arrival.arrivalTime) - toMinutesGtfs(depart.departureTime);
-    const border: BorderCrossing = detectBorderCrossing(
-      tripStops,
-      trip.headsign,
-      gtfs,
-    );
-    const booking = buildBookingLink(agency, {
-      from: fromMatch.station.stopName,
-      to: toMatch.station.stopName,
-      date: input.date,
-      departureTime: depart.departureTime.slice(0, 5),
-    });
+      if (viaStopId) {
+        const viaHit = tripStops.some(
+          (st) =>
+            st.stopId === viaStopId &&
+            st.stopSequence > depart.stopSequence &&
+            st.stopSequence < arrival.stopSequence,
+        );
+        if (!viaHit) continue;
+      }
 
-    connections.push({
-      tripId: trip.tripId,
-      trainNumber,
-      trainName,
-      agency: agencyName,
-      headsign: trip.headsign,
-      fromStop: fromMatch.station.stopName,
-      toStop: toMatch.station.stopName,
-      departureTime: depart.departureTime.slice(0, 5),
-      arrivalTime: arrival.arrivalTime.slice(0, 5),
-      durationMinutes: duration,
-      intermediateStops: arrival.stopSequence - depart.stopSequence - 1,
-      wheelchairAccessible: trip.wheelchairAccessible,
-      international: border.international,
-      borderCountries: border.countries,
-      booking,
-      badges: buildBadges({
+      const trainNumber = (
+        route?.shortName ||
+        trip.shortName ||
+        trip.tripId
+      ).trim();
+      const trainName = route?.longName ? route.longName : null;
+      const agency = route ? gtfs.agenciesById.get(route.agencyId) : undefined;
+      const agencyName = agency?.agencyName ?? "";
+      const border: BorderCrossing = detectBorderCrossing(
+        tripStops,
+        trip.headsign,
+        gtfs,
+      );
+      const booking = buildBookingLink(agency, {
+        from: fromMatch.station.stopName,
+        to: toMatch.station.stopName,
+        date: input.date,
+        departureTime: toClock(departMinutes),
+      });
+
+      connections.push({
+        tripId: trip.tripId,
+        serviceDate: day.isoDate,
+        trainNumber,
+        trainName,
+        agency: agencyName,
+        headsign: trip.headsign,
+        fromStop: fromMatch.station.stopName,
+        toStop: toMatch.station.stopName,
+        departureTime: toClock(departMinutes),
+        arrivalTime: toClock(arrivalMinutes),
+        durationMinutes: arrivalMinutes - departMinutes,
+        intermediateStops: arrival.stopSequence - depart.stopSequence - 1,
         wheelchairAccessible: trip.wheelchairAccessible,
         international: border.international,
         borderCountries: border.countries,
-        trainNumber,
-      }),
-    });
+        booking,
+        badges: buildBadges({
+          wheelchairAccessible: trip.wheelchairAccessible,
+          international: border.international,
+          borderCountries: border.countries,
+          trainNumber,
+        }),
+      });
+    }
   }
 
   sortConnections(connections, input.sortBy);

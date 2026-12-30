@@ -44,6 +44,23 @@ geometry looks consistent between trip-map and reach-map.
 
 ---
 
+## ✅ Fixed after v8
+
+### Trains across midnight
+
+A search for a date only looked at that date's service day, so a train
+filed under the day before (GTFS times past `24:00`) was invisible the
+next morning. Every date-scanning use-case now also reads the previous
+service day's post-midnight tail, and a transfer may wait across midnight
+onto another service day. Results carry `serviceDate` so trip-based tools
+get the right day. Covered offline by `scripts/overnight.test.ts`.
+
+Same loop, found on the way: `find_reachable_stations` stopped scanning an
+interchange at the first too-late departure, though stop times there are
+in feed-file order, not clock order. It now checks every departure.
+
+---
+
 ## ✅ Done earlier
 
 ### v7 — reachability and geo
