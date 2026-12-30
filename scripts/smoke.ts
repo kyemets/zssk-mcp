@@ -20,6 +20,7 @@ import { findReachableStations } from "../src/use-cases/find-reachable-stations.
 import { renderTripMap } from "../src/use-cases/render-trip-map.js";
 import { renderReachableMap } from "../src/use-cases/render-reachable-map.js";
 import { getTimetable } from "../src/use-cases/get-timetable.js";
+import { listLines } from "../src/use-cases/list-lines.js";
 import { checkDelay } from "../src/use-cases/check-delay.js";
 import { resolveAgencies } from "../src/use-cases/resolve-agency.js";
 import { trainCategory } from "../src/use-cases/train-category.js";
@@ -82,6 +83,7 @@ function fc(
     via: null,
     wheelchairOnly: false,
     sortBy: "earliest_departure" as SortBy,
+    line: null,
     ...overrides,
   };
 }
@@ -448,6 +450,7 @@ async function main(): Promise<void> {
     operator: null,
     trainTypes: null,
     wheelchairOnly: true,
+    line: null,
   });
   assert(
     wheelchairSet.status === "ok",
@@ -478,6 +481,7 @@ async function main(): Promise<void> {
     operator: null,
     trainTypes: null,
     wheelchairOnly: false,
+    line: null,
   });
   assert(
     dateOoRTT.status === "date_out_of_range",
@@ -872,6 +876,65 @@ async function main(): Promise<void> {
   assert(
     bogus.status === "no_match_operator",
     `expected no_match_operator, got ${bogus.status}`,
+  );
+
+  // === lines of the regional transport systems ===
+  // Structural only: which lines exist is the feed's business, and a feed
+  // may carry none at all.
+  for (const [tripId, sections] of gtfs.lineSectionsByTrip) {
+    const sequences = new Set(
+      (gtfs.stopTimesByTrip.get(tripId) ?? []).map((st) => st.stopSequence),
+    );
+    for (const section of sections) {
+      assert(
+        sequences.has(section.fromSequence) &&
+          sequences.has(section.toSequence) &&
+          section.fromSequence < section.toSequence,
+        `line ${section.line} of trip ${tripId} does not fit the trip's stops`,
+      );
+    }
+  }
+
+  const lineList = listLines(gtfs, { station: null, network: null });
+  assert(lineList.status === "ok", `list_lines: ${lineList.status}`);
+  const listedLines = lineList.networks.flatMap((n) =>
+    n.lines.map((l) => ({ ...l, network: n.network })),
+  );
+  for (const listed of listedLines) {
+    assert(
+      listed.trains >= 1 && listed.stations >= 2,
+      `line ${listed.line} of ${listed.network} is listed without trains or stations`,
+    );
+    // Every line must be found again from its own terminal.
+    const atTerminal = listLines(gtfs, {
+      station: listed.terminals[0],
+      network: listed.network,
+    });
+    assert(
+      atTerminal.status === "ok" &&
+        atTerminal.networks.some((n) =>
+          n.lines.some((l) => l.line === listed.line),
+        ),
+      `line ${listed.line} of ${listed.network} is not listed at its terminal ${listed.terminals[0]}`,
+    );
+  }
+  console.log(
+    `  lines: ${listedLines.length} in ${lineList.networks.length} networks, ` +
+      `${gtfs.lineSectionsByTrip.size} trains carry one`,
+  );
+
+  const bogusLine = findConnection(
+    gtfs,
+    fc({
+      from: "Bratislava hl.st.",
+      to: "Košice",
+      date: weekday,
+      line: "NoSuchLine",
+    }),
+  );
+  assert(
+    bogusLine.status === "no_match_line",
+    `expected no_match_line, got ${bogusLine.status}`,
   );
 
   const warmStart = Date.now();

@@ -32,6 +32,7 @@ export function nextDeparturesFrom(
     operator: null,
     trainTypes: null,
     wheelchairOnly: false,
+    line: null,
   });
 
   if (full.status !== "ok") return full;

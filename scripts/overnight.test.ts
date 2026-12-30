@@ -156,6 +156,7 @@ function buildFeed(fixtureTrips: ReadonlyArray<FixtureTrip>): GtfsIndex {
     stopTimesByTrip,
     stopTimesByStop,
     servicesById,
+    lineSectionsByTrip: new Map(),
     feedVersion: "fixture",
     feedStartDate: "20260101",
     feedEndDate: "20261231",
@@ -172,6 +173,7 @@ const ANY_TRAIN = {
   via: null,
   wheelchairOnly: false,
   sortBy: "earliest_departure",
+  line: null,
 } as const;
 
 function directConnections(
@@ -262,6 +264,7 @@ test("station timetable lists the previous service day's post-midnight departure
     operator: null,
     trainTypes: null,
     wheelchairOnly: false,
+    line: null,
   });
   assert(result.status === "ok");
   assert.deepEqual(

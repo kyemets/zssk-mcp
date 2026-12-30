@@ -12,7 +12,7 @@
     "dev": "tsx src/main.ts",
     "start": "node dist/main.js",
     "typecheck": "tsc --noEmit",
-    "test": "tsx scripts/overnight.test.ts && tsx scripts/feed-download.test.ts && tsx scripts/feed-refresh.test.ts",
+    "test": "tsx scripts/overnight.test.ts && tsx scripts/feed-download.test.ts && tsx scripts/feed-refresh.test.ts && tsx scripts/lines.test.ts",
     "smoke": "npm test && tsx scripts/smoke.ts"
   },
   "dependencies": {

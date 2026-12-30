@@ -20,6 +20,7 @@ import { findReachableStations } from "../use-cases/find-reachable-stations.js";
 import { renderTripMap } from "../use-cases/render-trip-map.js";
 import { renderReachableMap } from "../use-cases/render-reachable-map.js";
 import { getTimetable } from "../use-cases/get-timetable.js";
+import { listLines } from "../use-cases/list-lines.js";
 import { checkDelay } from "../use-cases/check-delay.js";
 import { getFeedWarning, buildFeedInfo } from "../use-cases/feed-status.js";
 
@@ -63,6 +64,11 @@ const SORT_BY_DESCRIPTION =
   "time ascending. 'earliest_arrival' sorts by when you land at the " +
   "destination. 'shortest_trip' sorts by total travel duration.";
 
+const LINES_NOTE =
+  " Results carry `lines`: the line numbers (e.g. 'S50') the train runs under " +
+  "there, each with its regional transport system; empty outside those " +
+  "systems. list_lines explains them.";
+
 const OVERNIGHT_NOTE =
   " Trains that set off the evening before and call here after midnight are " +
   "included; every result carries `serviceDate`, the day its timetable " +
@@ -104,6 +110,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "Find DIRECT train connections between two Slovak railway stations on a given " +
         "date. Station names are fuzzy-matched (case- and diacritic-insensitive). " +
         "For trips that require a change, use find_connection_with_transfer." +
+        LINES_NOTE +
         OVERNIGHT_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
@@ -140,6 +147,16 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           .enum(SORT_BY_VALUES)
           .optional()
           .describe(SORT_BY_DESCRIPTION),
+        line: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "Optional line filter, e.g. 'S50' or 'R10': keep only trains that " +
+              "run under this line number somewhere between from and to. " +
+              "Case-insensitive. An unknown line returns no_match_line with " +
+              "the lines that exist; list_lines describes them.",
+          ),
       },
     },
     async (args) =>
@@ -155,6 +172,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           via: args.via ?? null,
           wheelchairOnly: args.wheelchair_only ?? false,
           sortBy: args.sort_by ?? "earliest_departure",
+          line: args.line ?? null,
         }),
       ),
   );
@@ -168,6 +186,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "transfer. Enforces a 5-minute minimum and 180-minute maximum wait at the " +
         "interchange, and excludes trips that already reach the destination " +
         "directly (those are served by find_connection)." +
+        LINES_NOTE +
         OVERNIGHT_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
@@ -223,6 +242,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
       title: "Station timetable",
       description:
         "List departures from a Slovak railway station on a given date, sorted by time." +
+        LINES_NOTE +
         OVERNIGHT_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
@@ -247,6 +267,15 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           .boolean()
           .optional()
           .describe(WHEELCHAIR_DESCRIPTION),
+        line: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "Optional line filter, e.g. 'S50': keep only trains that leave " +
+              "this station under this line number. Case-insensitive. An " +
+              "unknown line returns no_match_line with the lines that exist.",
+          ),
       },
     },
     async (args) =>
@@ -258,6 +287,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           operator: args.operator ?? null,
           trainTypes: args.train_types ?? null,
           wheelchairOnly: args.wheelchair_only ?? false,
+          line: args.line ?? null,
         }),
       ),
   );
@@ -269,7 +299,8 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
       description:
         "Return the full stop list for one or more trips matching a human train " +
         "number (e.g. 'Ex 603', 'R 681', 'RJ 1046') on a given date. Matches against " +
-        "both route_short_name and trip_short_name so either form works.",
+        "both route_short_name and trip_short_name so either form works." +
+        LINES_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         train_number: z
@@ -359,6 +390,47 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
     async (args) =>
       answer((gtfs) =>
         searchStations(args.query, gtfs.stopsById, args.limit ?? 20),
+      ),
+  );
+
+  server.registerTool(
+    "list_lines",
+    {
+      title: "Lines of the regional transport systems",
+      description:
+        "List the line numbers (S50, R10, ...) used inside Slovakia's regional " +
+        "integrated transport systems, grouped by system, with each line's " +
+        "terminals, number of stations and number of trains. A line is " +
+        "identified by system and name together: two systems may both have " +
+        "an 'S1'. Long-distance trains outside these systems have no line. " +
+        "Use it to see which lines call at a station or what a line number " +
+        "means, then pass the line to find_connection or get_timetable.",
+      annotations: READ_ONLY_ANNOTATIONS,
+      inputSchema: {
+        station: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "Optional station name (fuzzy matched): only lines that call there.",
+          ),
+        network: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "Optional transport system, e.g. 'IDS BK' or just 'východ'. Case- " +
+              "and diacritic-insensitive. An unknown one returns " +
+              "no_match_network with the systems that exist.",
+          ),
+      },
+    },
+    async (args) =>
+      answer((gtfs) =>
+        listLines(gtfs, {
+          station: args.station ?? null,
+          network: args.network ?? null,
+        }),
       ),
   );
 
@@ -483,7 +555,8 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
       description:
         "Convenience wrapper over get_timetable. Uses 'now' in Europe/Bratislava to " +
         "pick today's date and the current HH:MM, then returns the next `limit` " +
-        "departures from a fuzzy-matched station. Useful for 'what's next at Žilina?'.",
+        "departures from a fuzzy-matched station. Useful for 'what's next at Žilina?'." +
+        LINES_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         station: z.string().min(1).describe("Station name (fuzzy matched)."),

@@ -17,6 +17,7 @@ import { matchesTrainTypes, normalizeTrainTypes } from "./train-category.js";
 import { buildBookingLink, type BookingLink } from "./booking-link.js";
 import { detectBorderCrossing } from "./border-crossing.js";
 import { buildBadges, type Badge } from "./badges.js";
+import { linesBetween, type TrainLine } from "./train-lines.js";
 import type { SortBy } from "./find-connection.js";
 
 export type FindTransferInput = Readonly<{
@@ -40,6 +41,9 @@ export type Leg = Readonly<{
   serviceDate: string;
   trainNumber: string;
   trainName: string | null;
+  // Line numbers the train carries on this leg; empty when the leg lies
+  // outside every regional transport system.
+  lines: ReadonlyArray<TrainLine>;
   agency: string;
   headsign: string;
   fromStop: string;
@@ -395,6 +399,11 @@ function makeLeg(
     serviceDate: day.isoDate,
     trainNumber,
     trainName: route?.longName ? route.longName : null,
+    lines: linesBetween(gtfs, {
+      tripId: trip.tripId,
+      fromSequence: dep.stopSequence,
+      toSequence: arr.stopSequence,
+    }),
     agency: agencyName,
     headsign: trip.headsign,
     fromStop: fromName,

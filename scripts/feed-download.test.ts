@@ -29,8 +29,17 @@ const { loadGtfs, downloadFeed } = await import(
 );
 after(() => rmSync(CACHE_DIR, { recursive: true, force: true }));
 
-function feedZip(version: string): Uint8Array<ArrayBuffer> {
-  const files: Readonly<Record<string, string>> = {
+function zipOf(
+  files: Readonly<Record<string, string>>,
+): Uint8Array<ArrayBuffer> {
+  const zip = new AdmZip();
+  for (const [name, body] of Object.entries(files))
+    zip.addFile(name, Buffer.from(body));
+  return new Uint8Array(zip.toBuffer());
+}
+
+function feedFiles(version: string): Readonly<Record<string, string>> {
+  return {
     "agency.txt":
       "agency_id,agency_name,agency_url,agency_timezone\n" +
       "A,Test Rail,https://rail.example.test,Europe/Bratislava\n",
@@ -55,12 +64,16 @@ function feedZip(version: string): Uint8Array<ArrayBuffer> {
     "feed_info.txt":
       "feed_publisher_name,feed_publisher_url,feed_lang,feed_start_date,feed_end_date,feed_version\n" +
       `Test,https://rail.example.test,sk,20260101,20261231,${version}\n`,
+    // The second row is how the real feed lists a train that only touches a
+    // network at one station.
+    "trip_lines.txt":
+      "trip_id,line_name,network_name,from_stop_id,to_stop_id,from_stop_sequence,to_stop_sequence\n" +
+      "T1,S9,IDS TEST,S1,S2,1,2\n" +
+      "T1,R9,IDS TEST,S2,S2,2,2\n",
   };
-  const zip = new AdmZip();
-  for (const [name, body] of Object.entries(files))
-    zip.addFile(name, Buffer.from(body));
-  return new Uint8Array(zip.toBuffer());
 }
+
+const feedZip = (version: string) => zipOf(feedFiles(version));
 
 // The loader asks the catalog with a POST and fetches the archive with a GET.
 type Answer = Response | Promise<Response>;
@@ -198,16 +211,42 @@ test("replaces a cached file that is not an archive", async () => {
   assert.equal(feed.gtfs.feedVersion, "TEST-1");
 });
 
+test("reads the stretches on which a train has a line number", async () => {
+  network = serving("TEST-1");
+
+  const feed = await loadGtfs();
+
+  // The stretch of zero length is left out: nobody can ride it.
+  assert.deepEqual(feed.gtfs.lineSectionsByTrip.get("T1"), [
+    {
+      line: "S9",
+      network: "IDS TEST",
+      fromStopId: "S1",
+      toStopId: "S2",
+      fromSequence: 1,
+      toSequence: 2,
+    },
+  ]);
+});
+
+test("a feed without line numbers is still a timetable", async () => {
+  const { "trip_lines.txt": _, ...standardFiles } = feedFiles("TEST-1");
+  network = {
+    catalog: catalogListing(ZIP_URL),
+    download: () => new Response(zipOf(standardFiles)),
+  };
+
+  const feed = await loadGtfs();
+
+  assert.equal(feed.gtfs.feedVersion, "TEST-1");
+  assert.equal(feed.gtfs.lineSectionsByTrip.size, 0);
+});
+
 // The catalog may one day list some other file first; a spreadsheet, for
 // one, is a zip too.
-function otherZip(): Uint8Array<ArrayBuffer> {
-  const zip = new AdmZip();
-  zip.addFile("readme.txt", Buffer.from("not a timetable"));
-  return new Uint8Array(zip.toBuffer());
-}
 const servingOtherZip: Network = {
   catalog: catalogListing(ZIP_URL),
-  download: () => new Response(otherZip()),
+  download: () => new Response(zipOf({ "readme.txt": "not a timetable" })),
 };
 
 test("keeps the cached copy when the new archive is not a timetable", async () => {

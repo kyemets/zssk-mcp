@@ -16,6 +16,12 @@ import {
   type BorderCrossing,
 } from "./border-crossing.js";
 import { buildBadges, type Badge } from "./badges.js";
+import {
+  knownLines,
+  linesBetween,
+  resolveLine,
+  type TrainLine,
+} from "./train-lines.js";
 
 export type SortBy =
   | "earliest_departure"
@@ -33,6 +39,7 @@ export type FindConnectionInput = Readonly<{
   via: string | null;
   wheelchairOnly: boolean;
   sortBy: SortBy;
+  line: string | null;
 }>;
 
 export type Connection = Readonly<{
@@ -42,6 +49,9 @@ export type Connection = Readonly<{
   serviceDate: string;
   trainNumber: string;
   trainName: string | null;
+  // Line numbers the train carries between fromStop and toStop; empty when
+  // that stretch lies outside every regional transport system.
+  lines: ReadonlyArray<TrainLine>;
   agency: string;
   headsign: string;
   fromStop: string;
@@ -79,6 +89,11 @@ export type FindConnectionResult =
   | Readonly<{
       status: "no_match_operator";
       operator: string;
+      available: ReadonlyArray<string>;
+    }>
+  | Readonly<{
+      status: "no_match_line";
+      line: string;
       available: ReadonlyArray<string>;
     }>
   | Readonly<{
@@ -155,6 +170,15 @@ export function findConnection(
   const arriveByMinutes = input.arriveBy ? toMinutesGtfs(input.arriveBy) : null;
   const fromId = fromMatch.station.stopId;
   const toId = toMatch.station.stopId;
+  const wantedLine = resolveLine(gtfs, input.line);
+  if (wantedLine === "no_match") {
+    return {
+      status: "no_match_line",
+      line: input.line ?? "",
+      available: knownLines(gtfs),
+    };
+  }
+
   const allowedTypes = normalizeTrainTypes(input.trainTypes);
 
   const departures = gtfs.stopTimesByStop.get(fromId) ?? [];
@@ -197,6 +221,13 @@ export function findConnection(
         if (!viaHit) continue;
       }
 
+      const lines = linesBetween(gtfs, {
+        tripId: trip.tripId,
+        fromSequence: depart.stopSequence,
+        toSequence: arrival.stopSequence,
+      });
+      if (wantedLine && !lines.some((l) => l.line === wantedLine)) continue;
+
       const trainNumber = (
         route?.shortName ||
         trip.shortName ||
@@ -222,6 +253,7 @@ export function findConnection(
         serviceDate: day.isoDate,
         trainNumber,
         trainName,
+        lines,
         agency: agencyName,
         headsign: trip.headsign,
         fromStop: fromMatch.station.stopName,
