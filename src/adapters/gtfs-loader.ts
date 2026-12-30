@@ -9,6 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import AdmZip from "adm-zip";
 import { parse as parseCsv } from "csv-parse/sync";
+import { z } from "zod";
 
 import type { GtfsIndex } from "../entities/gtfs-index.js";
 import type { Station } from "../entities/station.js";
@@ -20,8 +21,23 @@ import type { Agency } from "../entities/agency.js";
 
 // The ŽSR national feed covers every passenger-rail operator in Slovakia
 // (ZSSK, RegioJet, Leo Express, …), not just ZSSK.
-const FEED_URL =
-  "https://www.zsr.sk/files/pre-cestujucich/cestovny-poriadok/gtfs/gtfs.zip";
+// ŽSR publishes it through the national open-data catalog; its own
+// zsr.sk/…/gtfs.zip address now redirects to a page that points there. The
+// catalog entry is the address ŽSR gives out and the file link is part of its
+// metadata, so the link is looked up on every download instead of being
+// written down here.
+const CATALOG_SEARCH_URL = "https://data.slovensko.sk/datasets/search";
+const CATALOG_DATASET_ID = "ebeeedf1-aca2-451a-bdc0-35d536714888";
+
+const CatalogSearchResult = z.object({
+  items: z.array(
+    z.object({
+      distributions: z.array(
+        z.object({ downloadUrl: z.url({ protocol: /^https$/ }) }),
+      ),
+    }),
+  ),
+});
 
 // Anchor to the script location, not process.cwd: MCP hosts spawn this
 // binary with cwd="/", so a relative ".cache" path fails on mkdir.
@@ -44,11 +60,37 @@ async function ensureZipDownloaded(forceRefresh: boolean): Promise<void> {
   const needsDownload = forceRefresh || !existsSync(ZIP_PATH) || stale;
   if (!needsDownload) return;
 
-  console.error(`[gtfs] downloading ${FEED_URL}`);
-  const res = await fetch(FEED_URL);
+  // Ask the catalog where the archive currently is.
+  console.error(`[gtfs] looking up the feed at ${CATALOG_SEARCH_URL}`);
+  const catalogRes = await fetch(CATALOG_SEARCH_URL, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ filters: { id: [CATALOG_DATASET_ID] } }),
+  });
+  if (!catalogRes.ok)
+    throw new Error(
+      `GTFS catalog lookup failed: ${catalogRes.status} ${catalogRes.statusText}`,
+    );
+  const catalog = CatalogSearchResult.parse(await catalogRes.json());
+  const feedUrl = catalog.items[0]?.distributions[0]?.downloadUrl;
+  if (!feedUrl)
+    throw new Error(
+      `GTFS catalog entry ${CATALOG_DATASET_ID} lists no download`,
+    );
+
+  console.error(`[gtfs] downloading ${feedUrl}`);
+  const res = await fetch(feedUrl);
   if (!res.ok)
     throw new Error(`GTFS download failed: ${res.status} ${res.statusText}`);
   const buf = new Uint8Array(await res.arrayBuffer());
+
+  // A source that has moved answers 200 with a web page. Saved as the archive,
+  // that page would replace a working copy and keep the server from starting
+  // until the cache expires, so only a zip (it starts with "PK\x03\x04") is kept.
+  const isZip =
+    buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04;
+  if (!isZip)
+    throw new Error(`GTFS download from ${feedUrl} is not a zip archive`);
   writeFileSync(ZIP_PATH, buf);
 }
 

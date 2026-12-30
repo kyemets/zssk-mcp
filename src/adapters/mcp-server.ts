@@ -62,6 +62,16 @@ const SORT_BY_DESCRIPTION =
   "time ascending. 'earliest_arrival' sorts by when you land at the " +
   "destination. 'shortest_trip' sorts by total travel duration.";
 
+const OVERNIGHT_NOTE =
+  " Trains that set off the evening before and call here after midnight are " +
+  "included; every result carries `serviceDate`, the day its timetable " +
+  "belongs to. Pass that, not the searched date, to trip_id-based tools.";
+
+const SERVICE_DATE_DESCRIPTION =
+  "Service date YYYY-MM-DD: the `serviceDate` of the result the trip_id came " +
+  "from. For a train that set off before midnight it is the day before the " +
+  "date that was searched.";
+
 const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
   destructiveHint: false,
@@ -79,7 +89,8 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
       description:
         "Find DIRECT train connections between two Slovak railway stations on a given " +
         "date. Station names are fuzzy-matched (case- and diacritic-insensitive). " +
-        "For trips that require a change, use find_connection_with_transfer.",
+        "For trips that require a change, use find_connection_with_transfer." +
+        OVERNIGHT_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         from: z
@@ -143,7 +154,8 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
         "Find two-leg train connections between two Slovak stations via a single " +
         "transfer. Enforces a 5-minute minimum and 180-minute maximum wait at the " +
         "interchange, and excludes trips that already reach the destination " +
-        "directly (those are served by find_connection).",
+        "directly (those are served by find_connection)." +
+        OVERNIGHT_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         from: z.string().min(1).describe("Departure station name."),
@@ -198,7 +210,8 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
     {
       title: "Station timetable",
       description:
-        "List departures from a Slovak railway station on a given date, sorted by time.",
+        "List departures from a Slovak railway station on a given date, sorted by time." +
+        OVERNIGHT_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         station: z.string().min(1).describe("Station name (fuzzy matched)."),
@@ -357,7 +370,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
           .describe(
             "The GTFS trip_id — take this from a previous find_connection / find_trip_by_number result.",
           ),
-        date: z.string().regex(DATE_REGEX).describe("Service date YYYY-MM-DD."),
+        date: z.string().regex(DATE_REGEX).describe(SERVICE_DATE_DESCRIPTION),
       },
     },
     async (args) =>
@@ -394,7 +407,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
           .string()
           .min(1)
           .describe("The GTFS trip_id (from a find_connection / find_trip_by_number result)."),
-        date: z.string().regex(DATE_REGEX).describe("Service date YYYY-MM-DD."),
+        date: z.string().regex(DATE_REGEX).describe(SERVICE_DATE_DESCRIPTION),
       },
     },
     async (args) => respond(gtfs, renderTripRoute(gtfs, { tripId: args.trip_id, date: args.date })),
@@ -434,7 +447,8 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
         "Visualize the density of departures from a station across 24 hours as a " +
         "fixed-width chart (`HH ●●●●● (N)`). Skips terminus rows (pure arrivals). " +
         "Post-midnight GTFS times (>= 24:00) keep their bucket so the chart reflects " +
-        "actual same-service-day operations.",
+        "actual same-service-day operations. Trains of the previous service day " +
+        "that leave after midnight count in the early-morning hours.",
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         station: z.string().min(1).describe("Station name (fuzzy matched)."),
@@ -479,7 +493,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         trip_id: z.string().min(1).describe("GTFS trip_id (from a prior connection/trip result)."),
-        date: z.string().regex(DATE_REGEX).describe("Service date YYYY-MM-DD."),
+        date: z.string().regex(DATE_REGEX).describe(SERVICE_DATE_DESCRIPTION),
       },
     },
     async (args) => respond(gtfs, getTripGeojson(gtfs, { tripId: args.trip_id, date: args.date })),
@@ -498,7 +512,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         trip_ids: z.array(z.string().min(1)).min(2).max(5).describe("Between 2 and 5 GTFS trip_ids."),
-        date: z.string().regex(DATE_REGEX).describe("Service date YYYY-MM-DD."),
+        date: z.string().regex(DATE_REGEX).describe(SERVICE_DATE_DESCRIPTION),
       },
     },
     async (args) => respond(gtfs, compareTrips(gtfs, { tripIds: args.trip_ids, date: args.date })),
@@ -548,7 +562,7 @@ export function createMcpServer(gtfs: GtfsIndex): McpServer {
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         trip_id: z.string().min(1).describe("GTFS trip_id (from a prior connection/trip result)."),
-        date: z.string().regex(DATE_REGEX).describe("Service date YYYY-MM-DD."),
+        date: z.string().regex(DATE_REGEX).describe(SERVICE_DATE_DESCRIPTION),
       },
     },
     async (args) => respondWithSvg(gtfs, renderTripMap(gtfs, {

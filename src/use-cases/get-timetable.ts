@@ -3,8 +3,10 @@ import { resolveStation } from "./resolve-station.js";
 import { resolveAgencies } from "./resolve-agency.js";
 import {
   serviceRunsOn,
-  toGtfsDate,
   checkDateInRange,
+  toMinutesGtfs,
+  toClock,
+  boardingServiceDays,
 } from "./service-calendar.js";
 import { matchesTrainTypes, normalizeTrainTypes } from "./train-category.js";
 
@@ -19,6 +21,9 @@ export type GetTimetableInput = Readonly<{
 
 export type Departure = Readonly<{
   tripId: string;
+  // Day the train's timetable belongs to — the day before `date` for a train
+  // that started before midnight. Trip-based tools take this as their `date`.
+  serviceDate: string;
   trainNumber: string;
   trainName: string | null;
   agency: string;
@@ -92,50 +97,59 @@ export function getTimetable(
     };
   }
 
-  const gtfsDate = toGtfsDate(input.date);
   const allowedTypes = normalizeTrainTypes(input.trainTypes);
   const stopTimes = gtfs.stopTimesByStop.get(match.station.stopId) ?? [];
   const departures: Departure[] = [];
 
-  for (const st of stopTimes) {
-    const trip = gtfs.tripsById.get(st.tripId);
-    if (!trip) continue;
-    if (!serviceRunsOn(gtfs, trip.serviceId, gtfsDate)) continue;
-    if (input.wheelchairOnly && trip.wheelchairAccessible !== 1) continue;
+  for (const day of boardingServiceDays(input.date)) {
+    for (const st of stopTimes) {
+      // The day before only contributes what leaves after midnight.
+      const departureMinutes =
+        toMinutesGtfs(st.departureTime) + day.offsetMinutes;
+      if (departureMinutes < 0) continue;
 
-    // Skip terminus rows: GTFS stores arrival_time == departure_time there,
-    // which would leak as a phantom departure.
-    const tripStops = gtfs.stopTimesByTrip.get(st.tripId);
-    const lastStop = tripStops?.[tripStops.length - 1];
-    if (lastStop && st.stopSequence === lastStop.stopSequence) continue;
+      const trip = gtfs.tripsById.get(st.tripId);
+      if (!trip) continue;
+      if (!serviceRunsOn(gtfs, trip.serviceId, day.gtfsDate)) continue;
+      if (input.wheelchairOnly && trip.wheelchairAccessible !== 1) continue;
 
-    const route = gtfs.routesById.get(trip.routeId);
-    if (allowedAgencyIds && !(route && allowedAgencyIds.has(route.agencyId)))
-      continue;
-    if (!matchesTrainTypes(route, allowedTypes)) continue;
+      // Skip terminus rows: GTFS stores arrival_time == departure_time there,
+      // which would leak as a phantom departure.
+      const tripStops = gtfs.stopTimesByTrip.get(st.tripId);
+      const lastStop = tripStops?.[tripStops.length - 1];
+      if (lastStop && st.stopSequence === lastStop.stopSequence) continue;
 
-    const trainNumber = (
-      route?.shortName ||
-      trip.shortName ||
-      trip.tripId
-    ).trim();
-    const agencyName = route
-      ? (gtfs.agenciesById.get(route.agencyId)?.agencyName ?? "")
-      : "";
+      const route = gtfs.routesById.get(trip.routeId);
+      if (allowedAgencyIds && !(route && allowedAgencyIds.has(route.agencyId)))
+        continue;
+      if (!matchesTrainTypes(route, allowedTypes)) continue;
 
-    departures.push({
-      tripId: trip.tripId,
-      trainNumber,
-      trainName: route?.longName ? route.longName : null,
-      agency: agencyName,
-      headsign: trip.headsign,
-      departureTime: st.departureTime.slice(0, 5),
-      arrivalTime: st.arrivalTime.slice(0, 5),
-      // ŽSR feed has no per-trip platform data — fall back to the station's
-      // default platform_code when present.
-      platformCode: match.station.platformCode,
-      wheelchairAccessible: trip.wheelchairAccessible,
-    });
+      const trainNumber = (
+        route?.shortName ||
+        trip.shortName ||
+        trip.tripId
+      ).trim();
+      const agencyName = route
+        ? (gtfs.agenciesById.get(route.agencyId)?.agencyName ?? "")
+        : "";
+
+      departures.push({
+        tripId: trip.tripId,
+        serviceDate: day.isoDate,
+        trainNumber,
+        trainName: route?.longName ? route.longName : null,
+        agency: agencyName,
+        headsign: trip.headsign,
+        departureTime: toClock(departureMinutes),
+        arrivalTime: toClock(
+          toMinutesGtfs(st.arrivalTime) + day.offsetMinutes,
+        ),
+        // ŽSR feed has no per-trip platform data — fall back to the station's
+        // default platform_code when present.
+        platformCode: match.station.platformCode,
+        wheelchairAccessible: trip.wheelchairAccessible,
+      });
+    }
   }
 
   departures.sort((a, b) => a.departureTime.localeCompare(b.departureTime));

@@ -42,6 +42,63 @@ export function toMinutesGtfs(timeStr: string): number {
   return h * 60 + m;
 }
 
+const MINUTES_PER_DAY = 24 * 60;
+const MS_PER_DAY = MINUTES_PER_DAY * 60 * 1000;
+
+// Inverse of toMinutesGtfs for display. Clocks past midnight of the queried
+// date keep hours >= 24, the way GTFS writes them. A negative value is a
+// moment late on the evening before (a train that pulled in at 23:58 and
+// leaves at 00:03), shown as that evening's clock.
+export function toClock(minutes: number): string {
+  const shown = minutes < 0 ? minutes + MINUTES_PER_DAY : minutes;
+  const hh = String(Math.floor(shown / 60)).padStart(2, "0");
+  const mm = String(shown % 60).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+// One calendar date is covered by more than one GTFS service day: trips of
+// the previous service day with times past 24:00 are still on the road, and
+// a change that waits across midnight continues on the next one.
+// `offsetMinutes` turns a GTFS time of that service day into minutes since
+// midnight of the queried date, so callers compare every clock in one frame.
+export type ServiceDay = Readonly<{
+  isoDate: string;
+  gtfsDate: string;
+  offsetMinutes: number;
+}>;
+
+function serviceDaysAround(
+  isoDate: string,
+  dayOffsets: ReadonlyArray<number>,
+): ReadonlyArray<ServiceDay> {
+  const midnightMs = Date.parse(`${isoDate}T00:00:00Z`);
+  return dayOffsets.map((dayOffset) => {
+    const shifted = new Date(midnightMs + dayOffset * MS_PER_DAY)
+      .toISOString()
+      .slice(0, 10);
+    return {
+      isoDate: shifted,
+      gtfsDate: toGtfsDate(shifted),
+      offsetMinutes: dayOffset * MINUTES_PER_DAY,
+    };
+  });
+}
+
+// Service days whose trains can be boarded on the date: its own, plus the
+// post-midnight tail of the day before.
+export function boardingServiceDays(
+  isoDate: string,
+): ReadonlyArray<ServiceDay> {
+  return serviceDaysAround(isoDate, [-1, 0]);
+}
+
+// Service days an onward train can belong to once the first leg is under
+// way: a journey boarded on the date may change onto the day before's tail,
+// the date's own trains, or the next day's after midnight.
+export function onwardServiceDays(isoDate: string): ReadonlyArray<ServiceDay> {
+  return serviceDaysAround(isoDate, [-1, 0, 1]);
+}
+
 export type DateRangeBounds = Readonly<{
   feedStartDate: string;
   feedEndDate: string;

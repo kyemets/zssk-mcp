@@ -1,6 +1,6 @@
 import type { GtfsIndex } from "../entities/gtfs-index.js";
 import { resolveStation } from "./resolve-station.js";
-import { serviceRunsOn, toGtfsDate, checkDateInRange, toMinutesGtfs } from "./service-calendar.js";
+import { serviceRunsOn, checkDateInRange, toMinutesGtfs, boardingServiceDays } from "./service-calendar.js";
 
 export type RenderTimetableChartInput = Readonly<{
   station: string;
@@ -46,28 +46,33 @@ export function renderTimetableChart(
     };
   }
 
-  const gtfsDate = toGtfsDate(input.date);
   const stopTimes = gtfs.stopTimesByStop.get(match.station.stopId) ?? [];
   // Keep 25 buckets so GTFS post-midnight departures (e.g. 25:xx) don't wrap
   // back into hour 1 and garble the picture.
   const buckets: number[] = Array.from({ length: 26 }, () => 0);
   let total = 0;
 
-  for (const st of stopTimes) {
-    const trip = gtfs.tripsById.get(st.tripId);
-    if (!trip) continue;
-    if (!serviceRunsOn(gtfs, trip.serviceId, gtfsDate)) continue;
+  for (const day of boardingServiceDays(input.date)) {
+    for (const st of stopTimes) {
+      // The day before only contributes what leaves after midnight.
+      const departureMinutes = toMinutesGtfs(st.departureTime) + day.offsetMinutes;
+      if (departureMinutes < 0) continue;
 
-    // Terminus rows: arrival == departure, no real departure.
-    const tripStops = gtfs.stopTimesByTrip.get(st.tripId);
-    const lastStop = tripStops?.[tripStops.length - 1];
-    if (lastStop && st.stopSequence === lastStop.stopSequence) continue;
+      const trip = gtfs.tripsById.get(st.tripId);
+      if (!trip) continue;
+      if (!serviceRunsOn(gtfs, trip.serviceId, day.gtfsDate)) continue;
 
-    const hourBucket = Math.floor(toMinutesGtfs(st.departureTime) / 60);
-    const clamped = Math.max(0, Math.min(hourBucket, buckets.length - 1));
-    const currentCount = buckets[clamped] ?? 0;
-    buckets[clamped] = currentCount + 1;
-    total += 1;
+      // Terminus rows: arrival == departure, no real departure.
+      const tripStops = gtfs.stopTimesByTrip.get(st.tripId);
+      const lastStop = tripStops?.[tripStops.length - 1];
+      if (lastStop && st.stopSequence === lastStop.stopSequence) continue;
+
+      const hourBucket = Math.floor(departureMinutes / 60);
+      const clamped = Math.max(0, Math.min(hourBucket, buckets.length - 1));
+      const currentCount = buckets[clamped] ?? 0;
+      buckets[clamped] = currentCount + 1;
+      total += 1;
+    }
   }
 
   // Trim trailing empty post-midnight buckets (24, 25) if unused so the

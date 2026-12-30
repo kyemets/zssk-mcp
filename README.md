@@ -19,14 +19,18 @@ This is a personal pet project — no production infra, no real-time delays in v
 <summary><strong>Data source</strong></summary>
 <br>
 
-- **Feed URL** (direct zip, no auth):
-  `https://www.zsr.sk/files/pre-cestujucich/cestovny-poriadok/gtfs/gtfs.zip`
-- **Catalog entry:** [data.gov.sk — Grafikon vlakovej dopravy vo formáte GTFS](https://data.gov.sk/dataset/https-www-zsr-sk-files-pre-cestujucich-cestovny-poriadok-gtfs-gtfs-zip)
+- **Feed** (zip, no auth): published in the national open-data catalog —
+  [data.slovensko.sk — Grafikon vlakovej dopravy vo formáte GTFS](https://data.slovensko.sk/datasety/ebeeedf1-aca2-451a-bdc0-35d536714888).
+  The server asks the catalog for the current file link on every download.
+  The former direct address,
+  `https://www.zsr.sk/files/pre-cestujucich/cestovny-poriadok/gtfs/gtfs.zip`,
+  now redirects to a ŽSR page that points to the catalog.
 - **Publisher (per `feed_info.txt`):** iTranSys, s.r.o. (<https://itransys.eu>), on behalf of ŽSR.
 - **Coverage:** all passenger rail in Slovakia, not only ZSSK. `agency.txt` lists
-  ZSSK, RegioJet, Leo Express, Leo Express Slovensko and Trenčianska elektrická
-  železnica. The name `zssk-mcp` reflects the dominant operator; the feed itself
-  is the ŽSR national grafikon.
+  ZSSK, RegioJet, Leo Express and Leo Express Slovensko (earlier feeds also
+  listed Trenčianska elektrická železnica; the 2026/27 one does not). The name
+  `zssk-mcp` reflects the dominant operator; the feed itself is the ŽSR
+  national grafikon.
 - **Refresh cadence:** the feed is versioned by release date (`feed_version`
   field, e.g. `20260415`). It's reissued irregularly when the published
   timetable changes. This server refreshes the local cache every 24h (override
@@ -48,9 +52,9 @@ This is a personal pet project — no production infra, no real-time delays in v
 > železnica, etc.).
 >
 > The author has **no relationship** with any of those organizations. The
-> project only consumes publicly available open data from
-> [data.gov.sk](https://data.gov.sk) / ŽSR's public GTFS endpoint and exposes
-> it through an MCP interface.
+> project only consumes publicly available open data that ŽSR publishes in
+> the national open-data catalog ([data.slovensko.sk](https://data.slovensko.sk))
+> and exposes it through an MCP interface.
 >
 > The names "ZSSK", "ŽSR", and other operator/brand names are used **only to
 > describe the data source**. All trademarks belong to their respective
@@ -105,7 +109,9 @@ src/
     mcp-server.ts   (MCP SDK wiring)
   main.ts           composition root
 scripts/
-  smoke.ts          smoke test + structural sanity assertions
+  smoke.ts            smoke test + structural sanity assertions
+  overnight.test.ts   offline checks for trains across midnight (hand-built feed)
+  feed-download.test.ts   offline checks for fetching the feed (faked catalog and file host)
 .cache/             ignored by git — GTFS zip and extracted files
 ```
 
@@ -311,6 +317,31 @@ open /tmp/zssk-trip-map.svg /tmp/zssk-reach-map.svg
 </details>
 
 <details>
+<summary><strong>Trains across midnight</strong></summary>
+<br>
+
+GTFS files a night train under the day it starts, with times past `24:00`.
+A search for a date therefore looks at two service days: the date's own,
+and the day before for whatever is still running after midnight. Asking
+for Wednesday shows the train that left its first station on Tuesday
+evening and calls at your station at `00:22`.
+
+- Times in a result are clocks on the searched date. The date's own trains
+  that run past midnight keep the GTFS form (`24:22` = 00:22 the next day).
+- Every connection, leg and departure carries **`serviceDate`** — the day
+  the train's timetable belongs to. Trip-based tools
+  (`render_trip_route`, `export_connection_as_ics`, `compare_trips`,
+  `get_trip_geojson`, `render_trip_map`) take that as their `date`.
+- A change may wait across midnight: the onward train can belong to the
+  day before, the same day, or the next one.
+
+Applies to `find_connection`, `find_connection_with_transfer`,
+`get_timetable`, `next_departures_from`, `render_timetable_chart`,
+`find_reachable_stations` and `render_reachable_map`.
+
+</details>
+
+<details>
 <summary><strong>Station matching</strong></summary>
 <br>
 
@@ -354,9 +385,12 @@ npm start         # node dist/main.js
 First startup downloads and caches the GTFS zip to `.cache/zssk-gtfs.zip`.
 Subsequent starts reuse the cache if it's less than 24 hours old.
 Set `ZSSK_GTFS_REFRESH=1` in the environment to force a redownload.
+A download that isn't a zip archive is refused and the cached copy is left
+as it was.
 
 ```bash
-npm run smoke       # smoke test against live data
+npm test            # offline checks: hand-built feed, faked feed download (no network)
+npm run smoke       # the above, then a smoke test against live data
 npm run typecheck   # tsc --noEmit, strict mode
 ```
 
@@ -373,6 +407,11 @@ Exercises every use-case directly in-process (no MCP transport):
 ```bash
 npm run smoke
 ```
+
+It runs `npm test` first: offline checks for trains across midnight on a
+small hand-built feed, so they don't depend on what the live timetable
+happens to contain, and for fetching the feed against a faked catalog and
+file host, so a bad answer from either can be tried out.
 
 </details>
 

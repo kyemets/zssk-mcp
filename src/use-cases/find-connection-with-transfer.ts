@@ -6,9 +6,12 @@ import { resolveStation } from "./resolve-station.js";
 import { resolveAgencies } from "./resolve-agency.js";
 import {
   serviceRunsOn,
-  toGtfsDate,
   checkDateInRange,
   toMinutesGtfs,
+  toClock,
+  boardingServiceDays,
+  onwardServiceDays,
+  type ServiceDay,
 } from "./service-calendar.js";
 import { matchesTrainTypes, normalizeTrainTypes } from "./train-category.js";
 import { buildBookingLink, type BookingLink } from "./booking-link.js";
@@ -31,6 +34,10 @@ export type FindTransferInput = Readonly<{
 
 export type Leg = Readonly<{
   tripId: string;
+  // Day the train's timetable belongs to — it can differ from the queried
+  // date and between the two legs when the journey runs across midnight.
+  // Trip-based tools take this as their `date`.
+  serviceDate: string;
   trainNumber: string;
   trainName: string | null;
   agency: string;
@@ -155,148 +162,166 @@ export function findConnectionWithTransfer(
     };
   }
 
-  const gtfsDate = toGtfsDate(input.date);
-  const afterSec = `${input.departureAfter}:00`;
-  const arriveByTime = input.arriveBy ? `${input.arriveBy}:00` : null;
+  const afterMinutes = toMinutesGtfs(input.departureAfter);
+  const arriveByMinutes = input.arriveBy ? toMinutesGtfs(input.arriveBy) : null;
+  const leg2Days = onwardServiceDays(input.date);
   const fromId = fromMatch.station.stopId;
   const toId = toMatch.station.stopId;
   const allowedTypes = normalizeTrainTypes(input.trainTypes);
 
   const candidates: Itinerary[] = [];
 
-  for (const leg1Dep of gtfs.stopTimesByStop.get(fromId) ?? []) {
-    if (leg1Dep.departureTime < afterSec) continue;
+  for (const leg1Day of boardingServiceDays(input.date)) {
+    for (const leg1Dep of gtfs.stopTimesByStop.get(fromId) ?? []) {
+      const leg1DepMinutes =
+        toMinutesGtfs(leg1Dep.departureTime) + leg1Day.offsetMinutes;
+      if (leg1DepMinutes < afterMinutes) continue;
 
-    const leg1Trip = gtfs.tripsById.get(leg1Dep.tripId);
-    if (!leg1Trip) continue;
-    if (!serviceRunsOn(gtfs, leg1Trip.serviceId, gtfsDate)) continue;
-    if (input.wheelchairOnly && leg1Trip.wheelchairAccessible !== 1) continue;
-    if (allowedAgencyIds && !agencyAllowed(gtfs, leg1Trip, allowedAgencyIds))
-      continue;
-    if (!matchesTrainTypes(gtfs.routesById.get(leg1Trip.routeId), allowedTypes))
-      continue;
-
-    const leg1Stops = gtfs.stopTimesByTrip.get(leg1Dep.tripId);
-    if (!leg1Stops) continue;
-
-    const reachesToDirectly = leg1Stops.some(
-      (st) => st.stopId === toId && st.stopSequence > leg1Dep.stopSequence,
-    );
-    if (reachesToDirectly) continue;
-
-    for (const intermediate of leg1Stops) {
-      if (intermediate.stopSequence <= leg1Dep.stopSequence) continue;
-      if (intermediate.stopId === fromId || intermediate.stopId === toId)
+      const leg1Trip = gtfs.tripsById.get(leg1Dep.tripId);
+      if (!leg1Trip) continue;
+      if (!serviceRunsOn(gtfs, leg1Trip.serviceId, leg1Day.gtfsDate)) continue;
+      if (input.wheelchairOnly && leg1Trip.wheelchairAccessible !== 1) continue;
+      if (allowedAgencyIds && !agencyAllowed(gtfs, leg1Trip, allowedAgencyIds))
+        continue;
+      if (!matchesTrainTypes(gtfs.routesById.get(leg1Trip.routeId), allowedTypes))
         continue;
 
-      let perHubEmitted = 0;
-      for (const leg2Dep of gtfs.stopTimesByStop.get(intermediate.stopId) ??
-        []) {
-        if (leg2Dep.tripId === leg1Dep.tripId) continue;
+      const leg1Stops = gtfs.stopTimesByTrip.get(leg1Dep.tripId);
+      if (!leg1Stops) continue;
 
-        const waitMin =
-          toMinutesGtfs(leg2Dep.departureTime) -
-          toMinutesGtfs(intermediate.arrivalTime);
-        if (waitMin < MIN_TRANSFER_MINUTES) continue;
-        if (waitMin > MAX_TRANSFER_WAIT_MINUTES) continue;
+      const reachesToDirectly = leg1Stops.some(
+        (st) => st.stopId === toId && st.stopSequence > leg1Dep.stopSequence,
+      );
+      if (reachesToDirectly) continue;
 
-        const leg2Trip = gtfs.tripsById.get(leg2Dep.tripId);
-        if (!leg2Trip) continue;
-        if (!serviceRunsOn(gtfs, leg2Trip.serviceId, gtfsDate)) continue;
-        if (input.wheelchairOnly && leg2Trip.wheelchairAccessible !== 1)
+      for (const intermediate of leg1Stops) {
+        if (intermediate.stopSequence <= leg1Dep.stopSequence) continue;
+        if (intermediate.stopId === fromId || intermediate.stopId === toId)
           continue;
-        if (
-          allowedAgencyIds &&
-          !agencyAllowed(gtfs, leg2Trip, allowedAgencyIds)
-        )
-          continue;
-        if (
-          !matchesTrainTypes(
-            gtfs.routesById.get(leg2Trip.routeId),
-            allowedTypes,
+
+        const hubArrivalMinutes =
+          toMinutesGtfs(intermediate.arrivalTime) + leg1Day.offsetMinutes;
+        let perHubEmitted = 0;
+        for (const leg2Dep of gtfs.stopTimesByStop.get(intermediate.stopId) ??
+          []) {
+          if (leg2Dep.tripId === leg1Dep.tripId) continue;
+
+          // The wait window is far shorter than a day, so at most one
+          // service day can put this departure inside it.
+          const leg2DepGtfsMinutes = toMinutesGtfs(leg2Dep.departureTime);
+          const leg2Day = leg2Days.find((day) => {
+            const wait =
+              leg2DepGtfsMinutes + day.offsetMinutes - hubArrivalMinutes;
+            return (
+              wait >= MIN_TRANSFER_MINUTES && wait <= MAX_TRANSFER_WAIT_MINUTES
+            );
+          });
+          if (!leg2Day) continue;
+          const leg2DepMinutes = leg2DepGtfsMinutes + leg2Day.offsetMinutes;
+
+          const leg2Trip = gtfs.tripsById.get(leg2Dep.tripId);
+          if (!leg2Trip) continue;
+          if (!serviceRunsOn(gtfs, leg2Trip.serviceId, leg2Day.gtfsDate))
+            continue;
+          if (input.wheelchairOnly && leg2Trip.wheelchairAccessible !== 1)
+            continue;
+          if (
+            allowedAgencyIds &&
+            !agencyAllowed(gtfs, leg2Trip, allowedAgencyIds)
           )
-        )
-          continue;
+            continue;
+          if (
+            !matchesTrainTypes(
+              gtfs.routesById.get(leg2Trip.routeId),
+              allowedTypes,
+            )
+          )
+            continue;
 
-        const leg2Stops = gtfs.stopTimesByTrip.get(leg2Dep.tripId);
-        if (!leg2Stops) continue;
-        const leg2Arr = leg2Stops.find(
-          (st) => st.stopId === toId && st.stopSequence > leg2Dep.stopSequence,
-        );
-        if (!leg2Arr) continue;
-        if (arriveByTime && leg2Arr.arrivalTime > arriveByTime) continue;
+          const leg2Stops = gtfs.stopTimesByTrip.get(leg2Dep.tripId);
+          if (!leg2Stops) continue;
+          const leg2Arr = leg2Stops.find(
+            (st) => st.stopId === toId && st.stopSequence > leg2Dep.stopSequence,
+          );
+          if (!leg2Arr) continue;
+          const leg2ArrMinutes =
+            toMinutesGtfs(leg2Arr.arrivalTime) + leg2Day.offsetMinutes;
+          if (arriveByMinutes !== null && leg2ArrMinutes > arriveByMinutes)
+            continue;
 
-        if (viaStopId) {
-          const isInterchange = intermediate.stopId === viaStopId;
-          const onLeg1 =
-            !isInterchange &&
-            leg1Stops.some(
-              (st) =>
-                st.stopId === viaStopId &&
-                st.stopSequence > leg1Dep.stopSequence &&
-                st.stopSequence < intermediate.stopSequence,
-            );
-          const onLeg2 =
-            !isInterchange &&
-            !onLeg1 &&
-            leg2Stops.some(
-              (st) =>
-                st.stopId === viaStopId &&
-                st.stopSequence > leg2Dep.stopSequence &&
-                st.stopSequence < leg2Arr.stopSequence,
-            );
-          if (!isInterchange && !onLeg1 && !onLeg2) continue;
+          if (viaStopId) {
+            const isInterchange = intermediate.stopId === viaStopId;
+            const onLeg1 =
+              !isInterchange &&
+              leg1Stops.some(
+                (st) =>
+                  st.stopId === viaStopId &&
+                  st.stopSequence > leg1Dep.stopSequence &&
+                  st.stopSequence < intermediate.stopSequence,
+              );
+            const onLeg2 =
+              !isInterchange &&
+              !onLeg1 &&
+              leg2Stops.some(
+                (st) =>
+                  st.stopId === viaStopId &&
+                  st.stopSequence > leg2Dep.stopSequence &&
+                  st.stopSequence < leg2Arr.stopSequence,
+              );
+            if (!isInterchange && !onLeg1 && !onLeg2) continue;
+          }
+
+          const intermediateStation = gtfs.stopsById.get(intermediate.stopId);
+          const leg1Border = detectBorderCrossing(
+            leg1Stops,
+            leg1Trip.headsign,
+            gtfs,
+          );
+          const leg2Border = detectBorderCrossing(
+            leg2Stops,
+            leg2Trip.headsign,
+            gtfs,
+          );
+          const allCountries = Array.from(
+            new Set([...leg1Border.countries, ...leg2Border.countries]),
+          ).sort();
+
+          candidates.push({
+            departureTime: toClock(leg1DepMinutes),
+            arrivalTime: toClock(leg2ArrMinutes),
+            transferAt: intermediateStation?.stopName ?? intermediate.stopId,
+            transferWaitMinutes: leg2DepMinutes - hubArrivalMinutes,
+            totalDurationMinutes: leg2ArrMinutes - leg1DepMinutes,
+            international: allCountries.length > 0,
+            borderCountries: allCountries,
+            legs: [
+              makeLeg(
+                gtfs,
+                leg1Trip,
+                leg1Dep,
+                intermediate,
+                fromMatch.station,
+                intermediateStation,
+                input.date,
+                leg1Day,
+              ),
+              makeLeg(
+                gtfs,
+                leg2Trip,
+                leg2Dep,
+                leg2Arr,
+                intermediateStation,
+                toMatch.station,
+                input.date,
+                leg2Day,
+              ),
+            ],
+          });
+
+          perHubEmitted += 1;
+          if (perHubEmitted >= 5) break;
+          if (candidates.length >= MAX_CANDIDATES_BEFORE_SORT) break;
         }
-
-        const intermediateStation = gtfs.stopsById.get(intermediate.stopId);
-        const leg1Border = detectBorderCrossing(
-          leg1Stops,
-          leg1Trip.headsign,
-          gtfs,
-        );
-        const leg2Border = detectBorderCrossing(
-          leg2Stops,
-          leg2Trip.headsign,
-          gtfs,
-        );
-        const allCountries = Array.from(
-          new Set([...leg1Border.countries, ...leg2Border.countries]),
-        ).sort();
-
-        candidates.push({
-          departureTime: leg1Dep.departureTime.slice(0, 5),
-          arrivalTime: leg2Arr.arrivalTime.slice(0, 5),
-          transferAt: intermediateStation?.stopName ?? intermediate.stopId,
-          transferWaitMinutes: waitMin,
-          totalDurationMinutes:
-            toMinutesGtfs(leg2Arr.arrivalTime) -
-            toMinutesGtfs(leg1Dep.departureTime),
-          international: allCountries.length > 0,
-          borderCountries: allCountries,
-          legs: [
-            makeLeg(
-              gtfs,
-              leg1Trip,
-              leg1Dep,
-              intermediate,
-              fromMatch.station,
-              intermediateStation,
-              input.date,
-            ),
-            makeLeg(
-              gtfs,
-              leg2Trip,
-              leg2Dep,
-              leg2Arr,
-              intermediateStation,
-              toMatch.station,
-              input.date,
-            ),
-          ],
-        });
-
-        perHubEmitted += 1;
-        if (perHubEmitted >= 5) break;
         if (candidates.length >= MAX_CANDIDATES_BEFORE_SORT) break;
       }
       if (candidates.length >= MAX_CANDIDATES_BEFORE_SORT) break;
@@ -351,6 +376,7 @@ function makeLeg(
   fromStation: Station | undefined,
   toStation: Station | undefined,
   date: string,
+  day: ServiceDay,
 ): Leg {
   const route = gtfs.routesById.get(trip.routeId);
   const trainNumber = (
@@ -362,24 +388,26 @@ function makeLeg(
   const agencyName = agency?.agencyName ?? "";
   const fromName = fromStation?.stopName ?? dep.stopId;
   const toName = toStation?.stopName ?? arr.stopId;
+  const departMinutes = toMinutesGtfs(dep.departureTime) + day.offsetMinutes;
+  const arrivalMinutes = toMinutesGtfs(arr.arrivalTime) + day.offsetMinutes;
   return {
     tripId: trip.tripId,
+    serviceDate: day.isoDate,
     trainNumber,
     trainName: route?.longName ? route.longName : null,
     agency: agencyName,
     headsign: trip.headsign,
     fromStop: fromName,
     toStop: toName,
-    departureTime: dep.departureTime.slice(0, 5),
-    arrivalTime: arr.arrivalTime.slice(0, 5),
-    durationMinutes:
-      toMinutesGtfs(arr.arrivalTime) - toMinutesGtfs(dep.departureTime),
+    departureTime: toClock(departMinutes),
+    arrivalTime: toClock(arrivalMinutes),
+    durationMinutes: arrivalMinutes - departMinutes,
     wheelchairAccessible: trip.wheelchairAccessible,
     booking: buildBookingLink(agency, {
       from: fromName,
       to: toName,
       date,
-      departureTime: dep.departureTime.slice(0, 5),
+      departureTime: toClock(departMinutes),
     }),
     badges: buildBadges({
       wheelchairAccessible: trip.wheelchairAccessible,
