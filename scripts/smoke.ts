@@ -8,6 +8,8 @@ import {
 import { findConnectionWithTransfer } from "../src/use-cases/find-connection-with-transfer.js";
 import { findTripByNumber } from "../src/use-cases/find-trip-by-number.js";
 import { findStationsNearby } from "../src/use-cases/find-stations-nearby.js";
+import { resolvePlace } from "../src/use-cases/resolve-place.js";
+import { resolveStation } from "../src/use-cases/resolve-station.js";
 import { searchStations } from "../src/use-cases/search-stations.js";
 import { exportIcs } from "../src/use-cases/export-ics.js";
 import { renderTripRoute } from "../src/use-cases/render-trip-route.js";
@@ -708,6 +710,52 @@ async function main(): Promise<void> {
   // Diacritic-insensitive.
   const zilinaHits = searchStations("Zilina", gtfs.stopsById, 5);
   assert(zilinaHits.matches.length > 0, `diacritic-free 'Zilina' should match`);
+
+  // === station names typed another way than the feed writes them ===
+  console.log(`\n=== station names typed another way ===`);
+  // Whatever the feed holds, a name must still find its own station when
+  // its hyphens are typed as spaces, its dots are followed by a space, or
+  // its dots are left out.
+  const otherSpellings: ReadonlyArray<
+    readonly [label: string, respell: (name: string) => string]
+  > = [
+    ["a space for each hyphen", (name) => name.replaceAll("-", " ")],
+    ["a space after each dot", (name) => name.replaceAll(".", ". ")],
+    ["dots left out", (name) => name.replaceAll(".", " ")],
+  ];
+  for (const [label, respell] of otherSpellings) {
+    const respelled = Array.from(gtfs.stopsById.values()).filter(
+      (station) => respell(station.stopName) !== station.stopName,
+    );
+    for (const station of respelled) {
+      const typed = respell(station.stopName);
+      const match = resolveStation(typed, gtfs.stopsById);
+      assert(
+        match.kind === "unique" && match.station.stopId === station.stopId,
+        `"${typed}" (${label}) does not find ${station.stopName}: ${match.kind}`,
+      );
+    }
+    console.log(`${label}: ${respelled.length} names find their station`);
+  }
+  // A word the feed cuts short, written out in full. The feed abbreviates
+  // "nad" in every Slovak "X nad Y" name, so one that exists is used.
+  const cutShort = Array.from(gtfs.stopsById.values()).find((station) =>
+    /^\p{L}+ n\.\p{L}+$/u.test(station.stopName),
+  );
+  assert(cutShort !== undefined, `no "X n.Y" station name in the feed`);
+  const writtenOut = cutShort.stopName.replace(" n.", " nad ");
+  const fullForm = resolveStation(writtenOut, gtfs.stopsById);
+  assert(
+    fullForm.kind === "unique" && fullForm.station.stopId === cutShort.stopId,
+    `"${writtenOut}" does not find ${cutShort.stopName}: ${fullForm.kind}`,
+  );
+  const fullFormPlace = resolvePlace(gtfs, writtenOut);
+  assert(
+    fullFormPlace.kind === "found" &&
+      fullFormPlace.place.stations[0]?.stopId === cutShort.stopId,
+    `"${writtenOut}" as a place is not led by ${cutShort.stopName}: ${fullFormPlace.kind}`,
+  );
+  console.log(`"${writtenOut}" finds ${cutShort.stopName}`);
 
   // === v0.5: export_connection_as_ics ===
   console.log(`\n=== export_connection_as_ics  (Ex 603 trip) ===`);

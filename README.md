@@ -123,6 +123,7 @@ scripts/
   lines.test.ts           offline checks for line numbers and networks (hand-built feed)
   plan-trip.test.ts       offline checks for journeys with a change and the single search (hand-built feeds)
   places.test.ts          offline checks for searching by the name of a town (hand-built feeds)
+  station-names.test.ts   offline checks for how a typed name is matched against the feed's spelling
 .cache/             ignored by git — GTFS zip and extracted files
 ```
 
@@ -140,7 +141,7 @@ scripts/
 | `get_timetable` | Departures from a station on a given date. | v1 |
 | `find_trip_by_number` | Full stop list for a train identified by human number (`Ex 603`, `R 681`). | v3 |
 | `find_stations_nearby` | Stations within a radius of a lat/lon, sorted by distance (haversine). | v3 |
-| `search_stations` | Autocomplete-style station search by name (ranked exact > prefix > substr). | v5 |
+| `search_stations` | Autocomplete-style station search by name (ranked whole name > whole words > partly typed word > inside the name). | v5 |
 | `export_connection_as_ics` | Return an RFC-5545 iCal (.ics) event for a trip_id + date. | v5 |
 | `get_feed_info` | Feed metadata tool (mirror of the `zssk://feed/info` resource). | v5 |
 | `render_trip_route` | ASCII timeline of a trip's stops (fixed-width, chat-renderable). | v6 |
@@ -418,12 +419,29 @@ with a change only.
 <summary><strong>Station matching</strong></summary>
 <br>
 
-Stations are fuzzy-matched against `stops.txt:stop_name`, case- and
-diacritic-insensitive (so `Zilina` resolves to `Žilina`). Scoring is
-exact → whole words → prefix → substring, so `Zvolen` matches the Zvolen
-stations and not `Zvolenská Slatina`. If the top-scoring tier has more
-than one station the tool returns
+Stations are fuzzy-matched against `stops.txt:stop_name`. A name is
+compared word by word:
+
+- **Case and diacritics do not matter.** `Zilina` resolves to `Žilina`.
+- **Spaces, hyphens and dots only separate words.** `Poprad Tatry` finds
+  `Poprad-Tatry`, `Bratislava hl. st.` finds `Bratislava hl.st.`.
+- **A word the feed cuts short may be written in full.** `Nové Mesto nad
+  Váhom` finds `Nové Mesto n.Váhom`, `Bratislava hlavná stanica` finds
+  `Bratislava hl.st.`, `Devínska Nová Ves` finds `Devínska N.Ves`. The dot
+  in the feed marks the cut, so there is no list of abbreviations to keep
+  up to date.
+- **A cut word alone is not a match.** At least one word has to be in the
+  name letter for letter, or `Strážky` would also find `St. Anton`.
+
+The best fit wins: whole name → whole words → a word still being typed →
+letters inside the name. So `Zvolen` matches the Zvolen stations and not
+`Zvolenská Slatina`. If several stations fit equally well the tool returns
 `{ status: "ambiguous", candidates: [...] }` instead of guessing.
+
+Not covered: a short form typed where the feed has the full word
+(`B. Bystrica`), foreign short forms without a dot (`Wien Hauptbahnhof` for
+`Wien Hbf`, `Sankt Pölten` for `St.Pölten`), names in another language
+(`Viedeň`, `Vienna`) and typos.
 
 **Towns.** In `plan_trip`, `find_connection` and
 `find_connection_with_transfer` the `from` and `to` arguments also take the
@@ -583,6 +601,7 @@ claude mcp list
 - Town name in a route search (`from: "Bratislava"`, `to: "Wien"`) → trains from several Bratislava stations, each offered once; `fromStations` lists the ten.
 - Ambiguous station in a timetable (`station: "Bratislava"`) or a name shared by far-apart towns (`from: "Bánovce"`) → expect `status: "ambiguous"` with candidates.
 - Diacritic-free input (`station: "Zilina"`) → resolves to `Žilina`.
+- A name typed another way than the feed writes it (`Nové Mesto nad Váhom`, `Bratislava Petržalka`, `Bratislava hl. st.`) → resolves to `Nové Mesto n.Váhom`, `Bratislava-Petržalka`, `Bratislava hl.st.`.
 - Unknown `operator` value → `no_match_operator` with the agency list.
 - `line: "S50"` from Bratislava hl.st. to Trnava → only S50 trains; `line: "S99"` → `no_match_line`.
 - `find_connection_with_transfer` between cities with no direct train — verify 5 min ≤ wait ≤ 180 min.

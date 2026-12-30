@@ -77,8 +77,19 @@ const FROM_DESCRIPTION =
 const TO_DESCRIPTION =
   "Where the journey ends: a station or a town with several stations.";
 
+// How a typed name is read against the feed's spelling, for every tool
+// that takes a station.
+const NAME_SPELLING_NOTE =
+  "Case, diacritics, hyphens and dots do not matter, and a word the feed " +
+  "cuts short may be written in full: 'Nove Mesto nad Vahom' finds 'Nové " +
+  "Mesto n.Váhom', 'Bratislava hlavná stanica' finds 'Bratislava hl.st.'.";
+
+const STATION_DESCRIPTION = `Station name, fuzzy-matched. ${NAME_SPELLING_NOTE}`;
+
 const PLACE_NOTE =
-  " `from` and `to` are fuzzy-matched (case- and diacritic-insensitive). A " +
+  " `from` and `to` are fuzzy-matched. " +
+  NAME_SPELLING_NOTE +
+  " A " +
   "name that several nearby stations begin with ('Bratislava', 'Zvolen', " +
   "'Wien') stands for all of them; `fromStations` and `toStations` list " +
   "which. A train that calls at several of them is offered once, and " +
@@ -343,7 +354,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         OVERNIGHT_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
-        station: z.string().min(1).describe("Station name (fuzzy matched)."),
+        station: z.string().min(1).describe(STATION_DESCRIPTION),
         date: z
           .string()
           .regex(DATE_REGEX)
@@ -466,15 +477,17 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
     {
       title: "Search stations by name",
       description:
-        "Autocomplete-style search. Returns every station whose normalized name " +
-        "matches the query (exact > prefix > substring), up to `limit`. Use this " +
-        "to browse candidates before picking a from/to/via value.",
+        "Autocomplete-style search. Returns every station whose name the query " +
+        "fits, best first (whole name > whole words > a word still being typed " +
+        "> letters inside the name), up to `limit`. Use this to browse " +
+        "candidates before picking a from/to/via value. " +
+        NAME_SPELLING_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         query: z
           .string()
           .min(1)
-          .describe("Query string, case- and diacritic-insensitive."),
+          .describe("All or part of a station name."),
         limit: z
           .number()
           .int()
@@ -635,7 +648,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "that leave after midnight count in the early-morning hours.",
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
-        station: z.string().min(1).describe("Station name (fuzzy matched)."),
+        station: z.string().min(1).describe(STATION_DESCRIPTION),
         date: z.string().regex(DATE_REGEX).describe("Date YYYY-MM-DD."),
       },
     },
@@ -656,7 +669,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         LINES_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
-        station: z.string().min(1).describe("Station name (fuzzy matched)."),
+        station: z.string().min(1).describe(STATION_DESCRIPTION),
         limit: z.number().int().min(1).max(50).optional().describe("Max rows. Default 10."),
       },
     },
