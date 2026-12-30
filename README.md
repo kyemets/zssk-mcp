@@ -33,8 +33,8 @@ This is a personal pet project — no production infra, no real-time delays in v
   national grafikon.
 - **Refresh cadence:** the feed is versioned by release date (`feed_version`
   field, e.g. `20260415`). It's reissued irregularly when the published
-  timetable changes. This server refreshes the local cache every 24h (override
-  with `ZSSK_GTFS_REFRESH=1`).
+  timetable changes. This server replaces its copy once it is over 24h old,
+  at startup and while running (force it with `ZSSK_GTFS_REFRESH=1`).
 - **License:** **CC0-1.0 / Public Domain.** Reported by
   [Transitland for this feed](https://www.transit.land/feeds/f-eo0-zssk)
   (license URL: <https://creativecommons.org/publicdomain/zero/1.0/>).
@@ -104,6 +104,7 @@ src/
     find-stations-nearby.ts
     get-timetable.ts
     check-delay.ts
+    keep-feed-fresh.ts             (when a running server replaces its copy of the feed)
   adapters/         external-world concerns
     gtfs-loader.ts  (download + cache + parse)
     mcp-server.ts   (MCP SDK wiring)
@@ -112,6 +113,7 @@ scripts/
   smoke.ts            smoke test + structural sanity assertions
   overnight.test.ts   offline checks for trains across midnight (hand-built feed)
   feed-download.test.ts   offline checks for fetching the feed (faked catalog and file host)
+  feed-refresh.test.ts    offline checks for refreshing the feed while running (faked clock)
 .cache/             ignored by git — GTFS zip and extracted files
 ```
 
@@ -384,9 +386,21 @@ npm start         # node dist/main.js
 
 First startup downloads and caches the GTFS zip to `.cache/zssk-gtfs.zip`.
 Subsequent starts reuse the cache if it's less than 24 hours old.
-Set `ZSSK_GTFS_REFRESH=1` in the environment to force a redownload.
-A download that isn't a zip archive is refused and the cached copy is left
-as it was.
+
+- **No restart needed.** A running server checks the copy's age on every
+  request. Once it is over 24 hours old, that request is still answered from
+  it while a new one is fetched in the background for the requests after. An
+  idle server fetches nothing.
+- **A failed refresh is not fatal.** If the catalog or the file can't be
+  reached, or what comes back isn't a readable timetable, the server keeps
+  (or starts from) the copy it has and tries again an hour later at the
+  earliest. Only a start with no cached copy at all fails.
+- **`get_feed_info`** shows when the copy in use was downloaded, the catalog
+  entry it came from, and why the last refresh failed, if it did.
+- **`ZSSK_GTFS_REFRESH=1`** forces a download at startup and makes its failure
+  an error; CI runs with it so a broken source is noticed.
+- **`ZSSK_GTFS_TIMEOUT_MS`** is how long the catalog and the file host get to
+  answer (default `30000`).
 
 ```bash
 npm test            # offline checks: hand-built feed, faked feed download (no network)

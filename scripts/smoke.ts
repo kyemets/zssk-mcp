@@ -52,7 +52,7 @@ function assert(cond: unknown, msg: string): asserts cond {
 }
 
 function assertAliasResolvesTo(
-  gtfs: Awaited<ReturnType<typeof loadGtfs>>,
+  gtfs: Awaited<ReturnType<typeof loadGtfs>>["gtfs"],
   query: string,
   expectedNames: ReadonlyArray<string>,
 ): void {
@@ -88,7 +88,8 @@ function fc(
 
 async function main(): Promise<void> {
   const coldStart = Date.now();
-  const gtfs = await loadGtfs();
+  const feed = await loadGtfs();
+  const gtfs = feed.gtfs;
   const coldMs = Date.now() - coldStart;
 
   const stopTimes = Array.from(gtfs.stopTimesByTrip.values()).reduce(
@@ -640,7 +641,19 @@ async function main(): Promise<void> {
   );
 
   // === feed-info snapshot ===
-  const info = buildFeedInfo(gtfs);
+  const info = buildFeedInfo(feed);
+  assert(
+    info.source.startsWith("https://data.slovensko.sk/"),
+    `feedInfo.source should be the catalog entry, got ${info.source}`,
+  );
+  assert(
+    Math.abs(Date.parse(info.downloadedAt) - feed.downloadedAt.getTime()) === 0,
+    `feedInfo.downloadedAt mismatch`,
+  );
+  assert(
+    info.lastRefreshFailure === null,
+    `feedInfo reports a failed refresh: ${info.lastRefreshFailure?.message}`,
+  );
   assert(info.feedVersion === gtfs.feedVersion, `feedInfo.version mismatch`);
   assert(
     info.agencies.length === gtfs.agenciesById.size,
