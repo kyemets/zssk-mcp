@@ -33,8 +33,13 @@ export type PlanTripResult =
   | Readonly<{
       status: "ok";
       date: string;
+      // What `from` and `to` were taken to mean: a station's name or a
+      // town's, and the stations it covers. Each leg says in fromStop/toStop
+      // which of them the train is boarded and left at.
       from: string;
+      fromStations: ReadonlyArray<string>;
       to: string;
+      toStations: ReadonlyArray<string>;
       via: string | null;
       sortBy: SortBy;
       journeys: ReadonlyArray<Journey>;
@@ -103,7 +108,9 @@ export function planTrip(
     status: "ok",
     date: direct.date,
     from: direct.from,
+    fromStations: direct.fromStations,
     to: direct.to,
+    toStations: direct.toStations,
     via: direct.via,
     sortBy: input.sortBy,
     journeys: journeys.slice(0, input.limit),

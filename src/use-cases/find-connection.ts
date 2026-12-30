@@ -1,5 +1,6 @@
 import type { GtfsIndex } from "../entities/gtfs-index.js";
 import type { Station } from "../entities/station.js";
+import { resolvePlace } from "./resolve-place.js";
 import { resolveStation } from "./resolve-station.js";
 import { resolveAgencies } from "./resolve-agency.js";
 import {
@@ -75,8 +76,13 @@ export type FindConnectionResult =
   | Readonly<{
       status: "ok";
       date: string;
+      // What `from` and `to` were taken to mean: a station's name or a
+      // town's, and the stations it covers. Each connection says in
+      // fromStop/toStop which of them the train is boarded and left at.
       from: string;
+      fromStations: ReadonlyArray<string>;
       to: string;
+      toStations: ReadonlyArray<string>;
       via: string | null;
       sortBy: SortBy;
       connections: ReadonlyArray<Connection>;
@@ -119,7 +125,7 @@ export function findConnection(
     };
   }
 
-  const fromMatch = resolveStation(input.from, gtfs.stopsById);
+  const fromMatch = resolvePlace(gtfs, input.from);
   if (fromMatch.kind === "none") return { status: "no_match", which: "from" };
   if (fromMatch.kind === "ambiguous") {
     return {
@@ -129,7 +135,7 @@ export function findConnection(
     };
   }
 
-  const toMatch = resolveStation(input.to, gtfs.stopsById);
+  const toMatch = resolvePlace(gtfs, input.to);
   if (toMatch.kind === "none") return { status: "no_match", which: "to" };
   if (toMatch.kind === "ambiguous") {
     return {
@@ -168,8 +174,8 @@ export function findConnection(
 
   const afterMinutes = toMinutesGtfs(input.departureAfter);
   const arriveByMinutes = input.arriveBy ? toMinutesGtfs(input.arriveBy) : null;
-  const fromId = fromMatch.station.stopId;
-  const toId = toMatch.station.stopId;
+  const fromStations = fromMatch.place.stations;
+  const toStations = toMatch.place.stations;
   const wantedLine = resolveLine(gtfs, input.line);
   if (wantedLine === "no_match") {
     return {
@@ -181,98 +187,124 @@ export function findConnection(
 
   const allowedTypes = normalizeTrainTypes(input.trainTypes);
 
-  const departures = gtfs.stopTimesByStop.get(fromId) ?? [];
   const connections: Connection[] = [];
 
   for (const day of boardingServiceDays(input.date)) {
-    for (const depart of departures) {
-      const departMinutes =
-        toMinutesGtfs(depart.departureTime) + day.offsetMinutes;
-      if (departMinutes < afterMinutes) continue;
+    // A train that calls at several stations of the place being left is
+    // offered once: from the first of them, in the place's order, where it
+    // still fits the question.
+    const offered = new Set<string>();
 
-      const trip = gtfs.tripsById.get(depart.tripId);
-      if (!trip) continue;
-      if (!serviceRunsOn(gtfs, trip.serviceId, day.gtfsDate)) continue;
-      if (input.wheelchairOnly && trip.wheelchairAccessible !== 1) continue;
+    for (const fromStation of fromStations) {
+      for (const depart of gtfs.stopTimesByStop.get(fromStation.stopId) ?? []) {
+        if (offered.has(depart.tripId)) continue;
+        const departMinutes =
+          toMinutesGtfs(depart.departureTime) + day.offsetMinutes;
+        if (departMinutes < afterMinutes) continue;
 
-      const route = gtfs.routesById.get(trip.routeId);
-      if (allowedAgencyIds && !(route && allowedAgencyIds.has(route.agencyId)))
-        continue;
-      if (!matchesTrainTypes(route, allowedTypes)) continue;
+        const trip = gtfs.tripsById.get(depart.tripId);
+        if (!trip) continue;
+        if (!serviceRunsOn(gtfs, trip.serviceId, day.gtfsDate)) continue;
+        if (input.wheelchairOnly && trip.wheelchairAccessible !== 1) continue;
 
-      const tripStops = gtfs.stopTimesByTrip.get(depart.tripId);
-      if (!tripStops) continue;
-      const arrival = tripStops.find(
-        (st) => st.stopId === toId && st.stopSequence > depart.stopSequence,
-      );
-      if (!arrival) continue;
-      const arrivalMinutes =
-        toMinutesGtfs(arrival.arrivalTime) + day.offsetMinutes;
-      if (arriveByMinutes !== null && arrivalMinutes > arriveByMinutes)
-        continue;
+        const route = gtfs.routesById.get(trip.routeId);
+        if (
+          allowedAgencyIds &&
+          !(route && allowedAgencyIds.has(route.agencyId))
+        )
+          continue;
+        if (!matchesTrainTypes(route, allowedTypes)) continue;
 
-      if (viaStopId) {
-        const viaHit = tripStops.some(
-          (st) =>
-            st.stopId === viaStopId &&
-            st.stopSequence > depart.stopSequence &&
-            st.stopSequence < arrival.stopSequence,
+        const tripStops = gtfs.stopTimesByTrip.get(depart.tripId);
+        if (!tripStops) continue;
+
+        // Likewise it is left at the first station of the place it is bound
+        // for, in that place's order, that fits the question.
+        const alighting = toStations
+          .flatMap((toStation) => {
+            const arrival = tripStops.find(
+              (st) =>
+                st.stopId === toStation.stopId &&
+                st.stopSequence > depart.stopSequence,
+            );
+            if (!arrival) return [];
+            return {
+              toStation,
+              arrival,
+              arrivalMinutes:
+                toMinutesGtfs(arrival.arrivalTime) + day.offsetMinutes,
+              lines: linesBetween(gtfs, {
+                tripId: trip.tripId,
+                fromSequence: depart.stopSequence,
+                toSequence: arrival.stopSequence,
+              }),
+            };
+          })
+          .find(
+            ({ arrival, arrivalMinutes, lines }) =>
+              (arriveByMinutes === null || arrivalMinutes <= arriveByMinutes) &&
+              (viaStopId === null ||
+                tripStops.some(
+                  (st) =>
+                    st.stopId === viaStopId &&
+                    st.stopSequence > depart.stopSequence &&
+                    st.stopSequence < arrival.stopSequence,
+                )) &&
+              (wantedLine === null ||
+                lines.some((l) => l.line === wantedLine)),
+          );
+        if (!alighting) continue;
+        const { toStation, arrival, arrivalMinutes, lines } = alighting;
+        offered.add(depart.tripId);
+
+        const trainNumber = (
+          route?.shortName ||
+          trip.shortName ||
+          trip.tripId
+        ).trim();
+        const trainName = route?.longName ? route.longName : null;
+        const agency = route
+          ? gtfs.agenciesById.get(route.agencyId)
+          : undefined;
+        const agencyName = agency?.agencyName ?? "";
+        const border: BorderCrossing = detectBorderCrossing(
+          tripStops,
+          trip.headsign,
+          gtfs,
         );
-        if (!viaHit) continue;
-      }
+        const booking = buildBookingLink(agency, {
+          from: fromStation.stopName,
+          to: toStation.stopName,
+          date: input.date,
+          departureTime: toClock(departMinutes),
+        });
 
-      const lines = linesBetween(gtfs, {
-        tripId: trip.tripId,
-        fromSequence: depart.stopSequence,
-        toSequence: arrival.stopSequence,
-      });
-      if (wantedLine && !lines.some((l) => l.line === wantedLine)) continue;
-
-      const trainNumber = (
-        route?.shortName ||
-        trip.shortName ||
-        trip.tripId
-      ).trim();
-      const trainName = route?.longName ? route.longName : null;
-      const agency = route ? gtfs.agenciesById.get(route.agencyId) : undefined;
-      const agencyName = agency?.agencyName ?? "";
-      const border: BorderCrossing = detectBorderCrossing(
-        tripStops,
-        trip.headsign,
-        gtfs,
-      );
-      const booking = buildBookingLink(agency, {
-        from: fromMatch.station.stopName,
-        to: toMatch.station.stopName,
-        date: input.date,
-        departureTime: toClock(departMinutes),
-      });
-
-      connections.push({
-        tripId: trip.tripId,
-        serviceDate: day.isoDate,
-        trainNumber,
-        trainName,
-        lines,
-        agency: agencyName,
-        headsign: trip.headsign,
-        fromStop: fromMatch.station.stopName,
-        toStop: toMatch.station.stopName,
-        departureTime: toClock(departMinutes),
-        arrivalTime: toClock(arrivalMinutes),
-        durationMinutes: arrivalMinutes - departMinutes,
-        intermediateStops: arrival.stopSequence - depart.stopSequence - 1,
-        wheelchairAccessible: trip.wheelchairAccessible,
-        international: border.international,
-        borderCountries: border.countries,
-        booking,
-        badges: buildBadges({
+        connections.push({
+          tripId: trip.tripId,
+          serviceDate: day.isoDate,
+          trainNumber,
+          trainName,
+          lines,
+          agency: agencyName,
+          headsign: trip.headsign,
+          fromStop: fromStation.stopName,
+          toStop: toStation.stopName,
+          departureTime: toClock(departMinutes),
+          arrivalTime: toClock(arrivalMinutes),
+          durationMinutes: arrivalMinutes - departMinutes,
+          intermediateStops: arrival.stopSequence - depart.stopSequence - 1,
           wheelchairAccessible: trip.wheelchairAccessible,
           international: border.international,
           borderCountries: border.countries,
-          trainNumber,
-        }),
-      });
+          booking,
+          badges: buildBadges({
+            wheelchairAccessible: trip.wheelchairAccessible,
+            international: border.international,
+            borderCountries: border.countries,
+            trainNumber,
+          }),
+        });
+      }
     }
   }
 
@@ -280,8 +312,10 @@ export function findConnection(
   return {
     status: "ok",
     date: input.date,
-    from: fromMatch.station.stopName,
-    to: toMatch.station.stopName,
+    from: fromMatch.place.name,
+    fromStations: fromStations.map((station) => station.stopName),
+    to: toMatch.place.name,
+    toStations: toStations.map((station) => station.stopName),
     via: viaStopName,
     sortBy: input.sortBy,
     connections: connections.slice(0, input.limit),

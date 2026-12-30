@@ -2,6 +2,7 @@ import type { GtfsIndex } from "../entities/gtfs-index.js";
 import type { Station } from "../entities/station.js";
 import type { Trip } from "../entities/trip.js";
 import type { StopTime } from "../entities/stop-time.js";
+import { resolvePlace } from "./resolve-place.js";
 import { resolveStation } from "./resolve-station.js";
 import { resolveAgencies } from "./resolve-agency.js";
 import {
@@ -76,8 +77,13 @@ export type FindTransferResult =
   | Readonly<{
       status: "ok";
       date: string;
+      // What `from` and `to` were taken to mean: a station's name or a
+      // town's, and the stations it covers. Each leg says in fromStop/toStop
+      // which of them the train is boarded and left at.
       from: string;
+      fromStations: ReadonlyArray<string>;
       to: string;
+      toStations: ReadonlyArray<string>;
       via: string | null;
       sortBy: SortBy;
       itineraries: ReadonlyArray<Itinerary>;
@@ -137,7 +143,7 @@ export function findConnectionWithTransfer(
     };
   }
 
-  const fromMatch = resolveStation(input.from, gtfs.stopsById);
+  const fromMatch = resolvePlace(gtfs, input.from);
   if (fromMatch.kind === "none") return { status: "no_match", which: "from" };
   if (fromMatch.kind === "ambiguous") {
     return {
@@ -147,7 +153,7 @@ export function findConnectionWithTransfer(
     };
   }
 
-  const toMatch = resolveStation(input.to, gtfs.stopsById);
+  const toMatch = resolvePlace(gtfs, input.to);
   if (toMatch.kind === "none") return { status: "no_match", which: "to" };
   if (toMatch.kind === "ambiguous") {
     return {
@@ -187,8 +193,10 @@ export function findConnectionWithTransfer(
   const afterMinutes = toMinutesGtfs(input.departureAfter);
   const arriveByMinutes = input.arriveBy ? toMinutesGtfs(input.arriveBy) : null;
   const leg2Days = onwardServiceDays(input.date);
-  const fromId = fromMatch.station.stopId;
-  const toId = toMatch.station.stopId;
+  const fromStations = fromMatch.place.stations;
+  const toStations = toMatch.place.stations;
+  const fromIds = new Set(fromStations.map((station) => station.stopId));
+  const toIds = new Set(toStations.map((station) => station.stopId));
   const allowedTypes = normalizeTrainTypes(input.trainTypes);
 
   // Every way to change once that fits the question. Most are thrown away
@@ -197,12 +205,24 @@ export function findConnectionWithTransfer(
   const changes: Change[] = [];
 
   for (const leg1Day of boardingServiceDays(input.date)) {
-    for (const leg1Dep of gtfs.stopTimesByStop.get(fromId) ?? []) {
-      const leg1DepMinutes =
-        toMinutesGtfs(leg1Dep.departureTime) + leg1Day.offsetMinutes;
-      if (leg1DepMinutes < afterMinutes) continue;
+    // Where each train can still be boarded in the place being left. A
+    // train's calls keep the place's order, so the first one found before
+    // a change station is the one to board at.
+    const boardings = new Map<string, StopTime[]>();
+    for (const fromStation of fromStations) {
+      for (const call of gtfs.stopTimesByStop.get(fromStation.stopId) ?? []) {
+        const departs =
+          toMinutesGtfs(call.departureTime) + leg1Day.offsetMinutes;
+        if (departs < afterMinutes) continue;
+        boardings.set(call.tripId, [
+          ...(boardings.get(call.tripId) ?? []),
+          call,
+        ]);
+      }
+    }
 
-      const leg1Trip = gtfs.tripsById.get(leg1Dep.tripId);
+    for (const [leg1TripId, leg1Boardings] of boardings) {
+      const leg1Trip = gtfs.tripsById.get(leg1TripId);
       if (!leg1Trip) continue;
       if (!serviceRunsOn(gtfs, leg1Trip.serviceId, leg1Day.gtfsDate)) continue;
       if (input.wheelchairOnly && leg1Trip.wheelchairAccessible !== 1) continue;
@@ -211,24 +231,35 @@ export function findConnectionWithTransfer(
       if (!matchesTrainTypes(gtfs.routesById.get(leg1Trip.routeId), allowedTypes))
         continue;
 
-      const leg1Stops = gtfs.stopTimesByTrip.get(leg1Dep.tripId);
+      const leg1Stops = gtfs.stopTimesByTrip.get(leg1TripId);
       if (!leg1Stops) continue;
 
+      // A train that reaches the destination by itself is a direct train,
+      // not a first leg.
+      const earliestBoarding = Math.min(
+        ...leg1Boardings.map((call) => call.stopSequence),
+      );
       const reachesToDirectly = leg1Stops.some(
-        (st) => st.stopId === toId && st.stopSequence > leg1Dep.stopSequence,
+        (st) => toIds.has(st.stopId) && st.stopSequence > earliestBoarding,
       );
       if (reachesToDirectly) continue;
 
       for (const intermediate of leg1Stops) {
-        if (intermediate.stopSequence <= leg1Dep.stopSequence) continue;
-        if (intermediate.stopId === fromId || intermediate.stopId === toId)
-          continue;
+        // Changing inside the place being left is no change at all: the
+        // second train could have been boarded there to begin with.
+        if (fromIds.has(intermediate.stopId)) continue;
+        const leg1Dep = leg1Boardings.find(
+          (call) => call.stopSequence < intermediate.stopSequence,
+        );
+        if (!leg1Dep) continue;
+        const leg1DepMinutes =
+          toMinutesGtfs(leg1Dep.departureTime) + leg1Day.offsetMinutes;
 
         const hubArrivalMinutes =
           toMinutesGtfs(intermediate.arrivalTime) + leg1Day.offsetMinutes;
         for (const leg2Dep of gtfs.stopTimesByStop.get(intermediate.stopId) ??
           []) {
-          if (leg2Dep.tripId === leg1Dep.tripId) continue;
+          if (leg2Dep.tripId === leg1TripId) continue;
 
           // The wait window is far shorter than a day, so at most one
           // service day can put this departure inside it.
@@ -264,36 +295,40 @@ export function findConnectionWithTransfer(
 
           const leg2Stops = gtfs.stopTimesByTrip.get(leg2Dep.tripId);
           if (!leg2Stops) continue;
-          const leg2Arr = leg2Stops.find(
-            (st) => st.stopId === toId && st.stopSequence > leg2Dep.stopSequence,
-          );
-          if (!leg2Arr) continue;
-          const leg2ArrMinutes =
-            toMinutesGtfs(leg2Arr.arrivalTime) + leg2Day.offsetMinutes;
-          if (arriveByMinutes !== null && leg2ArrMinutes > arriveByMinutes)
-            continue;
 
-          if (viaStopId) {
-            const isInterchange = intermediate.stopId === viaStopId;
-            const onLeg1 =
-              !isInterchange &&
-              leg1Stops.some(
-                (st) =>
-                  st.stopId === viaStopId &&
-                  st.stopSequence > leg1Dep.stopSequence &&
-                  st.stopSequence < intermediate.stopSequence,
-              );
-            const onLeg2 =
-              !isInterchange &&
-              !onLeg1 &&
-              leg2Stops.some(
-                (st) =>
-                  st.stopId === viaStopId &&
-                  st.stopSequence > leg2Dep.stopSequence &&
-                  st.stopSequence < leg2Arr.stopSequence,
-              );
-            if (!isInterchange && !onLeg1 && !onLeg2) continue;
-          }
+          // The second train is left at the first station of the place
+          // being travelled to, in that place's order, that fits the
+          // question. A `via` may be the change station or lie on either leg.
+          const leg2Arr = toStations
+            .flatMap(
+              (toStation) =>
+                leg2Stops.find(
+                  (st) =>
+                    st.stopId === toStation.stopId &&
+                    st.stopSequence > leg2Dep.stopSequence,
+                ) ?? [],
+            )
+            .find(
+              (arrival) =>
+                (arriveByMinutes === null ||
+                  toMinutesGtfs(arrival.arrivalTime) + leg2Day.offsetMinutes <=
+                    arriveByMinutes) &&
+                (viaStopId === null ||
+                  intermediate.stopId === viaStopId ||
+                  leg1Stops.some(
+                    (st) =>
+                      st.stopId === viaStopId &&
+                      st.stopSequence > leg1Dep.stopSequence &&
+                      st.stopSequence < intermediate.stopSequence,
+                  ) ||
+                  leg2Stops.some(
+                    (st) =>
+                      st.stopId === viaStopId &&
+                      st.stopSequence > leg2Dep.stopSequence &&
+                      st.stopSequence < arrival.stopSequence,
+                  )),
+            );
+          if (!leg2Arr) continue;
 
           changes.push({
             leg1Day,
@@ -307,7 +342,8 @@ export function findConnectionWithTransfer(
             leg2Arr,
             leg2Stops,
             departMinutes: leg1DepMinutes,
-            arriveMinutes: leg2ArrMinutes,
+            arriveMinutes:
+              toMinutesGtfs(leg2Arr.arrivalTime) + leg2Day.offsetMinutes,
             waitMinutes: leg2DepMinutes - hubArrivalMinutes,
           });
         }
@@ -324,7 +360,6 @@ export function findConnectionWithTransfer(
     const trains = JSON.stringify([
       change.leg1Day.gtfsDate,
       change.leg1Dep.tripId,
-      change.leg1Dep.stopSequence,
       change.leg2Day.gtfsDate,
       change.leg2Dep.tripId,
     ]);
@@ -379,7 +414,7 @@ export function findConnectionWithTransfer(
           change.leg1Trip,
           change.leg1Dep,
           change.hub,
-          fromMatch.station,
+          gtfs.stopsById.get(change.leg1Dep.stopId),
           hubStation,
           input.date,
           change.leg1Day,
@@ -390,7 +425,7 @@ export function findConnectionWithTransfer(
           change.leg2Dep,
           change.leg2Arr,
           hubStation,
-          toMatch.station,
+          gtfs.stopsById.get(change.leg2Arr.stopId),
           input.date,
           change.leg2Day,
         ),
@@ -403,8 +438,10 @@ export function findConnectionWithTransfer(
   return {
     status: "ok",
     date: input.date,
-    from: fromMatch.station.stopName,
-    to: toMatch.station.stopName,
+    from: fromMatch.place.name,
+    fromStations: fromStations.map((station) => station.stopName),
+    to: toMatch.place.name,
+    toStations: toStations.map((station) => station.stopName),
     via: viaStopName,
     sortBy: input.sortBy,
     itineraries: itineraries.slice(0, input.limit),

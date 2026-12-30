@@ -80,6 +80,8 @@ src/
     gtfs-index.ts
   use-cases/        pure logic over a GtfsIndex
     resolve-station.ts
+    resolve-place.ts               (a typed name → the stations of a town)
+    geo-distance.ts
     resolve-agency.ts
     service-calendar.ts            (+ date-range check, toMinutesGtfs)
     train-category.ts
@@ -120,6 +122,7 @@ scripts/
   feed-refresh.test.ts    offline checks for refreshing the feed while running (faked clock)
   lines.test.ts           offline checks for line numbers and networks (hand-built feed)
   plan-trip.test.ts       offline checks for journeys with a change and the single search (hand-built feeds)
+  places.test.ts          offline checks for searching by the name of a town (hand-built feeds)
 .cache/             ignored by git — GTFS zip and extracted files
 ```
 
@@ -417,9 +420,40 @@ with a change only.
 
 Stations are fuzzy-matched against `stops.txt:stop_name`, case- and
 diacritic-insensitive (so `Zilina` resolves to `Žilina`). Scoring is
-exact → prefix → substring. If the top-scoring tier has more than one
-station the tool returns `{ status: "ambiguous", candidates: [...] }`
-instead of guessing.
+exact → whole words → prefix → substring, so `Zvolen` matches the Zvolen
+stations and not `Zvolenská Slatina`. If the top-scoring tier has more
+than one station the tool returns
+`{ status: "ambiguous", candidates: [...] }` instead of guessing.
+
+**Towns.** In `plan_trip`, `find_connection` and
+`find_connection_with_transfer` the `from` and `to` arguments also take the
+name of a town:
+
+- **A name that several nearby stations begin with stands for all of
+  them.** `Bratislava` covers ten stations, `Wien` seven, `Zvolen` three.
+  Picking one station loses trains: on a weekday of the 2026/27 timetable
+  Bratislava – Wien has 23 direct trains from the main station and 46 from
+  the town, the rest leaving from Petržalka.
+- **A name that is a station covers its neighbours too.** `Fiľakovo` is a
+  station, but most trains stop only at `Fiľakovo zast.` a kilometre away;
+  both are searched.
+- **Nearby means within 15 km** of the station carrying the name, or of
+  the busiest one when none does. Towns far apart that share a name
+  (`Bánovce n.Ondavou`, `Bánovce n.Bebravou`) stay `ambiguous`.
+- **A train is offered once.** When it calls at several stations of the
+  town, it is boarded or left at the station named exactly as typed, else
+  at the busiest one that still fits `departure_after` and `arrive_by`.
+  `fromStop` and `toStop` name that station.
+- **The answer says what a name covered** in `fromStations` and
+  `toStations`. A full station name (`Bratislava hl.st.`) pins that
+  station.
+- **No change is made inside the town being left**: the second train could
+  have been boarded there to begin with.
+
+A name is taken as written, so a word that starts several neighbouring
+villages (`Tatranská`) is read as one place too; the stations are listed in
+the answer. Timetable and departure tools, and the `via` argument, still
+want one station.
 
 Platform codes: the ŽSR feed does not include per-trip platform data. When
 `stops.txt` carries a `platform_code` it's returned; otherwise `platformCode`
@@ -546,7 +580,8 @@ claude mcp list
 <summary><strong>Scenarios to cover by hand</strong></summary>
 <br>
 
-- Ambiguous station (`from: "Bratislava"`) → expect `status: "ambiguous"` with candidates.
+- Town name in a route search (`from: "Bratislava"`, `to: "Wien"`) → trains from several Bratislava stations, each offered once; `fromStations` lists the ten.
+- Ambiguous station in a timetable (`station: "Bratislava"`) or a name shared by far-apart towns (`from: "Bánovce"`) → expect `status: "ambiguous"` with candidates.
 - Diacritic-free input (`station: "Zilina"`) → resolves to `Žilina`.
 - Unknown `operator` value → `no_match_operator` with the agency list.
 - `line: "S50"` from Bratislava hl.st. to Trnava → only S50 trains; `line: "S99"` → `no_match_line`.
@@ -641,8 +676,8 @@ Find a train Kosice → Presov today.
 <br>
 
 ```
-Find a train from Bratislava to Košice.
-→ status: "ambiguous" with candidates (no hl.st. specified)
+What leaves Bratislava today after 18:00?
+→ status: "ambiguous" with candidates (a timetable wants one station)
 
 Trains by operator "Flixtrain" from Bratislava hl.st.
 → no_match_operator with the full agency list

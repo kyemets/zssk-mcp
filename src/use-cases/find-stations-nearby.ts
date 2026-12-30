@@ -1,4 +1,5 @@
 import type { GtfsIndex } from "../entities/gtfs-index.js";
+import { haversineKm } from "./geo-distance.js";
 
 export type FindStationsNearbyInput = Readonly<{
   lat: number;
@@ -76,24 +77,6 @@ export function findStationsNearby(
     radiusKm: input.radiusKm,
     stations: hits.slice(0, MAX_RESULTS),
   };
-}
-
-// Standard haversine in km — earth mean radius 6371 km. Accurate enough for
-// < 100 km queries; we don't need Vincenty-level precision here.
-function haversineKm(
-  lat1: number,
-  lon1: number,
-  lat2: number,
-  lon2: number,
-): number {
-  const R = 6371;
-  const toRad = (deg: number) => (deg * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(a));
 }
 
 function roundTo(value: number, digits: number): number {

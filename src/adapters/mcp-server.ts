@@ -51,7 +51,8 @@ const TRAIN_TYPES_DESCRIPTION =
 
 const VIA_DESCRIPTION =
   "Optional intermediate station the journey must pass through, e.g. 'Žilina'. " +
-  "Fuzzy-matched like from/to. For direct search the trip must visit this " +
+  "One station, fuzzy-matched; a town's name shared by several stations is " +
+  "reported as ambiguous. For direct search the trip must visit this " +
   "station strictly between from and to. For transfer search the via may be " +
   "the interchange itself or an intermediate of either leg.";
 
@@ -68,6 +69,23 @@ const SORT_BY_DESCRIPTION =
   "How to sort results. 'earliest_departure' (default) sorts by departure " +
   "time ascending. 'earliest_arrival' sorts by when you land at the " +
   "destination. 'shortest_trip' sorts by total travel duration.";
+
+const FROM_DESCRIPTION =
+  "Where the journey starts: a station ('Bratislava hl.st.', 'Žilina') or a " +
+  "town with several stations ('Bratislava', 'Wien').";
+
+const TO_DESCRIPTION =
+  "Where the journey ends: a station or a town with several stations.";
+
+const PLACE_NOTE =
+  " `from` and `to` are fuzzy-matched (case- and diacritic-insensitive). A " +
+  "name that several nearby stations begin with ('Bratislava', 'Zvolen', " +
+  "'Wien') stands for all of them; `fromStations` and `toStations` list " +
+  "which. A train that calls at several of them is offered once, and " +
+  "`fromStop`/`toStop` say where it is boarded and left: the station named " +
+  "exactly as typed, else the busiest one that still fits departure_after " +
+  "and arrive_by. A full station name pins that station. Names shared by " +
+  "towns far apart come back as `ambiguous` with the stations to choose from.";
 
 const LINES_NOTE =
   " Results carry `lines`: the line numbers (e.g. 'S50') the train runs under " +
@@ -112,7 +130,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
     {
       title: "Plan a trip",
       description:
-        "Plan a journey between two Slovak railway stations on a given date: " +
+        "Plan a journey between two Slovak railway stations or towns on a given date: " +
         "direct trains and journeys with one change, in one list. Start here " +
         "for any 'how do I get from A to B' question. Every direct train is " +
         "listed; a journey with a change is listed only when no other journey " +
@@ -120,17 +138,14 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "(0 or 1), its total duration and one or two `legs`; with a change it " +
         "also says where to change and how long the wait is (5 to 180 " +
         "minutes). At most 20 journeys come back; ask again with a later " +
-        "departure_after for the rest. Station names are fuzzy-matched " +
-        "(case- and diacritic-insensitive)." +
+        "departure_after for the rest." +
+        PLACE_NOTE +
         LINES_NOTE +
         OVERNIGHT_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
-        from: z
-          .string()
-          .min(1)
-          .describe("Departure station name, e.g. 'Bratislava' or 'Žilina'."),
-        to: z.string().min(1).describe("Arrival station name."),
+        from: z.string().min(1).describe(FROM_DESCRIPTION),
+        to: z.string().min(1).describe(TO_DESCRIPTION),
         date: z
           .string()
           .regex(DATE_REGEX)
@@ -184,19 +199,17 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
     {
       title: "Find direct train connection",
       description:
-        "Find DIRECT train connections between two Slovak railway stations on a given " +
-        "date. Station names are fuzzy-matched (case- and diacritic-insensitive). " +
+        "Find DIRECT train connections between two Slovak railway stations or towns " +
+        "on a given date. " +
         "Use it when only direct trains are wanted or to filter by line; " +
         "plan_trip also offers journeys with a change." +
+        PLACE_NOTE +
         LINES_NOTE +
         OVERNIGHT_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
-        from: z
-          .string()
-          .min(1)
-          .describe("Departure station name, e.g. 'Bratislava' or 'Žilina'."),
-        to: z.string().min(1).describe("Arrival station name."),
+        from: z.string().min(1).describe(FROM_DESCRIPTION),
+        to: z.string().min(1).describe(TO_DESCRIPTION),
         date: z
           .string()
           .regex(DATE_REGEX)
@@ -261,18 +274,20 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
     {
       title: "Find train connection with one transfer",
       description:
-        "Find journeys with exactly one change between two Slovak stations, " +
-        "waiting 5 to 180 minutes at the interchange. A train that reaches the " +
-        "destination by itself is never used as the first leg. Two trains that " +
+        "Find journeys with exactly one change between two Slovak stations or " +
+        "towns, waiting 5 to 180 minutes at the interchange. A train that " +
+        "reaches the destination by itself is never used as the first leg, and " +
+        "no change is made inside the town being left. Two trains that " +
         "share several stations are offered once, changing where the wait is " +
         "longest, and a journey is left out when another leaves no earlier and " +
         "arrives no later. plan_trip gives these together with direct trains." +
+        PLACE_NOTE +
         LINES_NOTE +
         OVERNIGHT_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
-        from: z.string().min(1).describe("Departure station name."),
-        to: z.string().min(1).describe("Arrival station name."),
+        from: z.string().min(1).describe(FROM_DESCRIPTION),
+        to: z.string().min(1).describe(TO_DESCRIPTION),
         date: z.string().regex(DATE_REGEX).describe("Travel date YYYY-MM-DD."),
         departure_after: z
           .string()
