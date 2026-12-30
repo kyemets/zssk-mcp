@@ -19,14 +19,18 @@ This is a personal pet project — no production infra, no real-time delays in v
 <summary><strong>Data source</strong></summary>
 <br>
 
-- **Feed URL** (direct zip, no auth):
-  `https://www.zsr.sk/files/pre-cestujucich/cestovny-poriadok/gtfs/gtfs.zip`
-- **Catalog entry:** [data.gov.sk — Grafikon vlakovej dopravy vo formáte GTFS](https://data.gov.sk/dataset/https-www-zsr-sk-files-pre-cestujucich-cestovny-poriadok-gtfs-gtfs-zip)
+- **Feed** (zip, no auth): published in the national open-data catalog —
+  [data.slovensko.sk — Grafikon vlakovej dopravy vo formáte GTFS](https://data.slovensko.sk/datasety/ebeeedf1-aca2-451a-bdc0-35d536714888).
+  The server asks the catalog for the current file link on every download.
+  The former direct address,
+  `https://www.zsr.sk/files/pre-cestujucich/cestovny-poriadok/gtfs/gtfs.zip`,
+  now redirects to a ŽSR page that points to the catalog.
 - **Publisher (per `feed_info.txt`):** iTranSys, s.r.o. (<https://itransys.eu>), on behalf of ŽSR.
 - **Coverage:** all passenger rail in Slovakia, not only ZSSK. `agency.txt` lists
-  ZSSK, RegioJet, Leo Express, Leo Express Slovensko and Trenčianska elektrická
-  železnica. The name `zssk-mcp` reflects the dominant operator; the feed itself
-  is the ŽSR national grafikon.
+  ZSSK, RegioJet, Leo Express and Leo Express Slovensko (earlier feeds also
+  listed Trenčianska elektrická železnica; the 2026/27 one does not). The name
+  `zssk-mcp` reflects the dominant operator; the feed itself is the ŽSR
+  national grafikon.
 - **Refresh cadence:** the feed is versioned by release date (`feed_version`
   field, e.g. `20260415`). It's reissued irregularly when the published
   timetable changes. This server refreshes the local cache every 24h (override
@@ -48,9 +52,9 @@ This is a personal pet project — no production infra, no real-time delays in v
 > železnica, etc.).
 >
 > The author has **no relationship** with any of those organizations. The
-> project only consumes publicly available open data from
-> [data.gov.sk](https://data.gov.sk) / ŽSR's public GTFS endpoint and exposes
-> it through an MCP interface.
+> project only consumes publicly available open data that ŽSR publishes in
+> the national open-data catalog ([data.slovensko.sk](https://data.slovensko.sk))
+> and exposes it through an MCP interface.
 >
 > The names "ZSSK", "ŽSR", and other operator/brand names are used **only to
 > describe the data source**. All trademarks belong to their respective
@@ -107,6 +111,7 @@ src/
 scripts/
   smoke.ts            smoke test + structural sanity assertions
   overnight.test.ts   offline checks for trains across midnight (hand-built feed)
+  feed-download.test.ts   offline checks for fetching the feed (faked catalog and file host)
 .cache/             ignored by git — GTFS zip and extracted files
 ```
 
@@ -380,9 +385,11 @@ npm start         # node dist/main.js
 First startup downloads and caches the GTFS zip to `.cache/zssk-gtfs.zip`.
 Subsequent starts reuse the cache if it's less than 24 hours old.
 Set `ZSSK_GTFS_REFRESH=1` in the environment to force a redownload.
+A download that isn't a zip archive is refused and the cached copy is left
+as it was.
 
 ```bash
-npm test            # offline checks on a hand-built feed (no network)
+npm test            # offline checks: hand-built feed, faked feed download (no network)
 npm run smoke       # the above, then a smoke test against live data
 npm run typecheck   # tsc --noEmit, strict mode
 ```
@@ -403,7 +410,8 @@ npm run smoke
 
 It runs `npm test` first: offline checks for trains across midnight on a
 small hand-built feed, so they don't depend on what the live timetable
-happens to contain.
+happens to contain, and for fetching the feed against a faked catalog and
+file host, so a bad answer from either can be tried out.
 
 </details>
 

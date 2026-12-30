@@ -142,7 +142,23 @@ async function main(): Promise<void> {
     LEO_EXPRESS_CZ_NAME,
     LEO_EXPRESS_SK_NAME,
   ]);
-  assertAliasResolvesTo(gtfs, "Trezka", [TREZKA_NAME]);
+  // Trezka is not in the 2026/27 feed, so its alias is checked against a
+  // hand-built agency instead of the live list.
+  const trezka = resolveAgencies(
+    "Trezka",
+    new Map([
+      [
+        "trezka",
+        {
+          agencyId: "trezka",
+          agencyName: TREZKA_NAME,
+          agencyUrl: "",
+          agencyTimezone: "",
+        },
+      ],
+    ]),
+  );
+  assert(trezka.kind === "matched", 'alias "Trezka" did not resolve');
 
   assert(trainCategory("Ex 603") === "Ex", "trainCategory('Ex 603')");
   assert(trainCategory("R 681") === "R", "trainCategory('R 681')");

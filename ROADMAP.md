@@ -59,6 +59,19 @@ Same loop, found on the way: `find_reachable_stations` stopped scanning an
 interchange at the first too-late departure, though stop times there are
 in feed-file order, not clock order. It now checks every departure.
 
+### Feed download
+
+ŽSR moved the archive: `zsr.sk/…/gtfs.zip` now redirects to a web page that
+points to the national open-data catalog. The loader saved that page as the
+zip, so the server could not start, and a working cached copy was replaced
+by it for a day. The loader now asks the catalog (`data.slovensko.sk`) for
+the current file link and refuses a download that isn't a zip, leaving the
+cache as it was. Covered offline by `scripts/feed-download.test.ts`.
+
+The 2026/27 feed no longer lists Trenčianska elektrická železnica. The
+`Trezka` alias stays; the smoke test checks it against a hand-built agency
+instead of the live list.
+
 ---
 
 ## ✅ Done earlier
