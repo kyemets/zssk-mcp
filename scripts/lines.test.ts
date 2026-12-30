@@ -216,6 +216,7 @@ const ANY_TRAIN = {
   wheelchairOnly: false,
   sortBy: "earliest_departure",
   line: null,
+  limit: 20,
 } as const;
 
 const WHOLE_DAY = {

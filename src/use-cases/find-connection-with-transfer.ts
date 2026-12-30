@@ -31,6 +31,7 @@ export type FindTransferInput = Readonly<{
   via: string | null;
   wheelchairOnly: boolean;
   sortBy: SortBy;
+  limit: number;
 }>;
 
 export type Leg = Readonly<{
@@ -51,6 +52,7 @@ export type Leg = Readonly<{
   departureTime: string;
   arrivalTime: string;
   durationMinutes: number;
+  intermediateStops: number;
   wheelchairAccessible: 0 | 1 | 2;
   booking: BookingLink;
   badges: ReadonlyArray<Badge>;
@@ -102,8 +104,24 @@ export type FindTransferResult =
 // explodes combinatorially and the extra legs add more noise than value.
 const MIN_TRANSFER_MINUTES = 5;
 const MAX_TRANSFER_WAIT_MINUTES = 180;
-const MAX_CANDIDATES_BEFORE_SORT = 500;
-const MAX_OUTPUT = 20;
+
+// One way of changing trains, before it is decided whether it is worth
+// offering: the two trains, where they meet, and the times that decide.
+type Change = Readonly<{
+  leg1Day: ServiceDay;
+  leg1Trip: Trip;
+  leg1Dep: StopTime;
+  leg1Stops: ReadonlyArray<StopTime>;
+  hub: StopTime;
+  leg2Day: ServiceDay;
+  leg2Trip: Trip;
+  leg2Dep: StopTime;
+  leg2Arr: StopTime;
+  leg2Stops: ReadonlyArray<StopTime>;
+  departMinutes: number;
+  arriveMinutes: number;
+  waitMinutes: number;
+}>;
 
 export function findConnectionWithTransfer(
   gtfs: GtfsIndex,
@@ -173,7 +191,10 @@ export function findConnectionWithTransfer(
   const toId = toMatch.station.stopId;
   const allowedTypes = normalizeTrainTypes(input.trainTypes);
 
-  const candidates: Itinerary[] = [];
+  // Every way to change once that fits the question. Most are thrown away
+  // below, so only what that choice needs is kept; legs are built for the
+  // journeys that survive it.
+  const changes: Change[] = [];
 
   for (const leg1Day of boardingServiceDays(input.date)) {
     for (const leg1Dep of gtfs.stopTimesByStop.get(fromId) ?? []) {
@@ -205,7 +226,6 @@ export function findConnectionWithTransfer(
 
         const hubArrivalMinutes =
           toMinutesGtfs(intermediate.arrivalTime) + leg1Day.offsetMinutes;
-        let perHubEmitted = 0;
         for (const leg2Dep of gtfs.stopTimesByStop.get(intermediate.stopId) ??
           []) {
           if (leg2Dep.tripId === leg1Dep.tripId) continue;
@@ -275,65 +295,110 @@ export function findConnectionWithTransfer(
             if (!isInterchange && !onLeg1 && !onLeg2) continue;
           }
 
-          const intermediateStation = gtfs.stopsById.get(intermediate.stopId);
-          const leg1Border = detectBorderCrossing(
+          changes.push({
+            leg1Day,
+            leg1Trip,
+            leg1Dep,
             leg1Stops,
-            leg1Trip.headsign,
-            gtfs,
-          );
-          const leg2Border = detectBorderCrossing(
+            hub: intermediate,
+            leg2Day,
+            leg2Trip,
+            leg2Dep,
+            leg2Arr,
             leg2Stops,
-            leg2Trip.headsign,
-            gtfs,
-          );
-          const allCountries = Array.from(
-            new Set([...leg1Border.countries, ...leg2Border.countries]),
-          ).sort();
-
-          candidates.push({
-            departureTime: toClock(leg1DepMinutes),
-            arrivalTime: toClock(leg2ArrMinutes),
-            transferAt: intermediateStation?.stopName ?? intermediate.stopId,
-            transferWaitMinutes: leg2DepMinutes - hubArrivalMinutes,
-            totalDurationMinutes: leg2ArrMinutes - leg1DepMinutes,
-            international: allCountries.length > 0,
-            borderCountries: allCountries,
-            legs: [
-              makeLeg(
-                gtfs,
-                leg1Trip,
-                leg1Dep,
-                intermediate,
-                fromMatch.station,
-                intermediateStation,
-                input.date,
-                leg1Day,
-              ),
-              makeLeg(
-                gtfs,
-                leg2Trip,
-                leg2Dep,
-                leg2Arr,
-                intermediateStation,
-                toMatch.station,
-                input.date,
-                leg2Day,
-              ),
-            ],
+            departMinutes: leg1DepMinutes,
+            arriveMinutes: leg2ArrMinutes,
+            waitMinutes: leg2DepMinutes - hubArrivalMinutes,
           });
-
-          perHubEmitted += 1;
-          if (perHubEmitted >= 5) break;
-          if (candidates.length >= MAX_CANDIDATES_BEFORE_SORT) break;
         }
-        if (candidates.length >= MAX_CANDIDATES_BEFORE_SORT) break;
       }
-      if (candidates.length >= MAX_CANDIDATES_BEFORE_SORT) break;
     }
-    if (candidates.length >= MAX_CANDIDATES_BEFORE_SORT) break;
   }
 
-  sortItineraries(candidates, input.sortBy);
+  // Two trains that share several stations offer a change at each of them,
+  // and it is the same journey every time. Keep the change with the longest
+  // wait: the arrival is the same, and it leaves the most slack if the first
+  // train runs late.
+  const byTrains = new Map<string, Change>();
+  for (const change of changes) {
+    const trains = JSON.stringify([
+      change.leg1Day.gtfsDate,
+      change.leg1Dep.tripId,
+      change.leg1Dep.stopSequence,
+      change.leg2Day.gtfsDate,
+      change.leg2Dep.tripId,
+    ]);
+    const kept = byTrains.get(trains);
+    if (!kept || change.waitMinutes > kept.waitMinutes) {
+      byTrains.set(trains, change);
+    }
+  }
+  const distinct = Array.from(byTrains.values());
+
+  // A journey is worth offering only if no other leaves no earlier and
+  // arrives no later. Without this the answer fills up with every slower
+  // way of catching the same onward train.
+  const worthTaking = distinct.filter(
+    (change) =>
+      !distinct.some(
+        (other) =>
+          other.departMinutes >= change.departMinutes &&
+          other.arriveMinutes <= change.arriveMinutes &&
+          (other.departMinutes > change.departMinutes ||
+            other.arriveMinutes < change.arriveMinutes),
+      ),
+  );
+
+  const itineraries = worthTaking.map((change): Itinerary => {
+    const hubStation = gtfs.stopsById.get(change.hub.stopId);
+    const leg1Border = detectBorderCrossing(
+      change.leg1Stops,
+      change.leg1Trip.headsign,
+      gtfs,
+    );
+    const leg2Border = detectBorderCrossing(
+      change.leg2Stops,
+      change.leg2Trip.headsign,
+      gtfs,
+    );
+    const allCountries = Array.from(
+      new Set([...leg1Border.countries, ...leg2Border.countries]),
+    ).sort();
+
+    return {
+      departureTime: toClock(change.departMinutes),
+      arrivalTime: toClock(change.arriveMinutes),
+      transferAt: hubStation?.stopName ?? change.hub.stopId,
+      transferWaitMinutes: change.waitMinutes,
+      totalDurationMinutes: change.arriveMinutes - change.departMinutes,
+      international: allCountries.length > 0,
+      borderCountries: allCountries,
+      legs: [
+        makeLeg(
+          gtfs,
+          change.leg1Trip,
+          change.leg1Dep,
+          change.hub,
+          fromMatch.station,
+          hubStation,
+          input.date,
+          change.leg1Day,
+        ),
+        makeLeg(
+          gtfs,
+          change.leg2Trip,
+          change.leg2Dep,
+          change.leg2Arr,
+          hubStation,
+          toMatch.station,
+          input.date,
+          change.leg2Day,
+        ),
+      ],
+    };
+  });
+
+  sortItineraries(itineraries, input.sortBy);
 
   return {
     status: "ok",
@@ -342,7 +407,7 @@ export function findConnectionWithTransfer(
     to: toMatch.station.stopName,
     via: viaStopName,
     sortBy: input.sortBy,
-    itineraries: candidates.slice(0, MAX_OUTPUT),
+    itineraries: itineraries.slice(0, input.limit),
   };
 }
 
@@ -411,6 +476,7 @@ function makeLeg(
     departureTime: toClock(departMinutes),
     arrivalTime: toClock(arrivalMinutes),
     durationMinutes: arrivalMinutes - departMinutes,
+    intermediateStops: arr.stopSequence - dep.stopSequence - 1,
     wheelchairAccessible: trip.wheelchairAccessible,
     booking: buildBookingLink(agency, {
       from: fromName,

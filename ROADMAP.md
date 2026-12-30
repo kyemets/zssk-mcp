@@ -84,6 +84,18 @@ The 2026/27 feed no longer lists Trenčianska elektrická železnica. The
 `Trezka` alias stays; the smoke test checks it against a hand-built agency
 instead of the live list.
 
+### Journeys with a change
+
+`find_connection_with_transfer` kept the first five onward trains at each
+change station and stopped after 500 candidates, both counted in feed-file
+order rather than clock order, so on busy pairs it could miss the earliest
+arrival. What it did return was mostly the same journey again: the same two
+trains changed at another shared station, or a slower way of catching the
+same onward train, so twenty results rarely got past the first morning
+hours. It now tries every pair of trains, offers each pair once, and leaves
+out a journey when another leaves no earlier and arrives no later. Covered
+offline by `scripts/plan-trip.test.ts`.
+
 ---
 
 ## ✅ Added after v8
@@ -97,6 +109,15 @@ same name in two systems is two lines, so every entry carries its network
 and the stations it runs between. `find_connection` and `get_timetable`
 take a `line` filter; the new `list_lines` tool lists the lines by system
 or by station. Covered offline by `scripts/lines.test.ts`.
+
+### Single route search
+
+`plan_trip` answers a route question in one call instead of a direct search
+followed by a transfer search. Every direct train is listed; a journey with
+a change is listed only when no other journey, direct or not, leaves no
+earlier and arrives no later. Journeys of both kinds share one shape:
+`changes`, total duration and one or two legs. The two older tools stay for
+narrower questions. Covered offline by `scripts/plan-trip.test.ts`.
 
 ---
 

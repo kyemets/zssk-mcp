@@ -20,6 +20,7 @@ import { findReachableStations } from "../use-cases/find-reachable-stations.js";
 import { renderTripMap } from "../use-cases/render-trip-map.js";
 import { renderReachableMap } from "../use-cases/render-reachable-map.js";
 import { getTimetable } from "../use-cases/get-timetable.js";
+import { planTrip } from "../use-cases/plan-trip.js";
 import { listLines } from "../use-cases/list-lines.js";
 import { checkDelay } from "../use-cases/check-delay.js";
 import { getFeedWarning, buildFeedInfo } from "../use-cases/feed-status.js";
@@ -31,6 +32,10 @@ const SORT_BY_VALUES = [
   "earliest_arrival",
   "shortest_trip",
 ] as const;
+
+// A chat answer has room for about this many journeys; a later
+// departure_after brings the next ones.
+const MAX_JOURNEYS = 20;
 
 const OPERATOR_DESCRIPTION =
   "Optional operator filter. Accepts agency name substring or short code: " +
@@ -103,13 +108,86 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
   };
 
   server.registerTool(
+    "plan_trip",
+    {
+      title: "Plan a trip",
+      description:
+        "Plan a journey between two Slovak railway stations on a given date: " +
+        "direct trains and journeys with one change, in one list. Start here " +
+        "for any 'how do I get from A to B' question. Every direct train is " +
+        "listed; a journey with a change is listed only when no other journey " +
+        "leaves no earlier and arrives no later. Each journey has `changes` " +
+        "(0 or 1), its total duration and one or two `legs`; with a change it " +
+        "also says where to change and how long the wait is (5 to 180 " +
+        "minutes). At most 20 journeys come back; ask again with a later " +
+        "departure_after for the rest. Station names are fuzzy-matched " +
+        "(case- and diacritic-insensitive)." +
+        LINES_NOTE +
+        OVERNIGHT_NOTE,
+      annotations: READ_ONLY_ANNOTATIONS,
+      inputSchema: {
+        from: z
+          .string()
+          .min(1)
+          .describe("Departure station name, e.g. 'Bratislava' or 'Žilina'."),
+        to: z.string().min(1).describe("Arrival station name."),
+        date: z
+          .string()
+          .regex(DATE_REGEX)
+          .describe("Travel date in YYYY-MM-DD format."),
+        departure_after: z
+          .string()
+          .regex(TIME_REGEX)
+          .optional()
+          .describe("Earliest departure time HH:MM (24h). Defaults to 00:00."),
+        arrive_by: z
+          .string()
+          .regex(TIME_REGEX)
+          .optional()
+          .describe(ARRIVE_BY_DESCRIPTION),
+        operator: z.string().min(1).optional().describe(OPERATOR_DESCRIPTION),
+        train_types: z
+          .array(z.string().min(1))
+          .optional()
+          .describe(TRAIN_TYPES_DESCRIPTION),
+        via: z.string().min(1).optional().describe(VIA_DESCRIPTION),
+        wheelchair_only: z
+          .boolean()
+          .optional()
+          .describe(WHEELCHAIR_DESCRIPTION),
+        sort_by: z
+          .enum(SORT_BY_VALUES)
+          .optional()
+          .describe(SORT_BY_DESCRIPTION),
+      },
+    },
+    async (args) =>
+      answer((gtfs) =>
+        planTrip(gtfs, {
+          from: args.from,
+          to: args.to,
+          date: args.date,
+          departureAfter: args.departure_after ?? "00:00",
+          arriveBy: args.arrive_by ?? null,
+          operator: args.operator ?? null,
+          trainTypes: args.train_types ?? null,
+          via: args.via ?? null,
+          wheelchairOnly: args.wheelchair_only ?? false,
+          sortBy: args.sort_by ?? "earliest_departure",
+          limit: MAX_JOURNEYS,
+        }),
+      ),
+  );
+
+  server.registerTool(
     "find_connection",
     {
       title: "Find direct train connection",
       description:
         "Find DIRECT train connections between two Slovak railway stations on a given " +
         "date. Station names are fuzzy-matched (case- and diacritic-insensitive). " +
-        "For trips that require a change, use find_connection_with_transfer." +
+        "Use it when only direct trains are wanted or to filter by line; " +
+        "plan_trip also offers journeys with a change." +
         LINES_NOTE +
         OVERNIGHT_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -173,6 +251,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           wheelchairOnly: args.wheelchair_only ?? false,
           sortBy: args.sort_by ?? "earliest_departure",
           line: args.line ?? null,
+          limit: MAX_JOURNEYS,
         }),
       ),
   );
@@ -182,10 +261,12 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
     {
       title: "Find train connection with one transfer",
       description:
-        "Find two-leg train connections between two Slovak stations via a single " +
-        "transfer. Enforces a 5-minute minimum and 180-minute maximum wait at the " +
-        "interchange, and excludes trips that already reach the destination " +
-        "directly (those are served by find_connection)." +
+        "Find journeys with exactly one change between two Slovak stations, " +
+        "waiting 5 to 180 minutes at the interchange. A train that reaches the " +
+        "destination by itself is never used as the first leg. Two trains that " +
+        "share several stations are offered once, changing where the wait is " +
+        "longest, and a journey is left out when another leaves no earlier and " +
+        "arrives no later. plan_trip gives these together with direct trains." +
         LINES_NOTE +
         OVERNIGHT_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -232,6 +313,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           via: args.via ?? null,
           wheelchairOnly: args.wheelchair_only ?? false,
           sortBy: args.sort_by ?? "earliest_departure",
+          limit: MAX_JOURNEYS,
         }),
       ),
   );

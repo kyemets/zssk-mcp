@@ -1,0 +1,131 @@
+import type { GtfsIndex } from "../entities/gtfs-index.js";
+import { findConnection, type SortBy } from "./find-connection.js";
+import {
+  findConnectionWithTransfer,
+  type FindTransferInput,
+  type FindTransferResult,
+  type Leg,
+} from "./find-connection-with-transfer.js";
+import { toMinutesGtfs } from "./service-calendar.js";
+
+// The question both searches take; the planner asks it of each.
+export type PlanTripInput = FindTransferInput;
+
+type JourneyTimes = Readonly<{
+  departureTime: string;
+  arrivalTime: string;
+  totalDurationMinutes: number;
+  international: boolean;
+  borderCountries: ReadonlyArray<string>;
+}>;
+
+export type Journey =
+  | (JourneyTimes & Readonly<{ changes: 0; legs: readonly [Leg] }>)
+  | (JourneyTimes &
+      Readonly<{
+        changes: 1;
+        transferAt: string;
+        transferWaitMinutes: number;
+        legs: readonly [Leg, Leg];
+      }>);
+
+export type PlanTripResult =
+  | Readonly<{
+      status: "ok";
+      date: string;
+      from: string;
+      to: string;
+      via: string | null;
+      sortBy: SortBy;
+      journeys: ReadonlyArray<Journey>;
+    }>
+  | Exclude<FindTransferResult, { status: "ok" }>;
+
+// A change is judged against every direct train of the day, so both
+// searches are asked for all they have and the answer is cut once, at the end.
+const EVERYTHING = Number.POSITIVE_INFINITY;
+
+export function planTrip(
+  gtfs: GtfsIndex,
+  input: PlanTripInput,
+): PlanTripResult {
+  const direct = findConnection(gtfs, {
+    ...input,
+    line: null,
+    limit: EVERYTHING,
+  });
+  if (direct.status === "no_match_line") {
+    throw new Error("an unknown line was reported though none was asked for");
+  }
+  if (direct.status !== "ok") return direct;
+
+  const withChange = findConnectionWithTransfer(gtfs, {
+    ...input,
+    limit: EVERYTHING,
+  });
+  if (withChange.status !== "ok") return withChange;
+
+  // Every direct train is offered, even a slow one that a change overtakes:
+  // staying in one seat is a choice of its own.
+  const journeys: Journey[] = direct.connections.map((connection) => {
+    const { international, borderCountries, ...leg } = connection;
+    return {
+      changes: 0,
+      departureTime: connection.departureTime,
+      arrivalTime: connection.arrivalTime,
+      totalDurationMinutes: connection.durationMinutes,
+      international,
+      borderCountries,
+      legs: [leg],
+    };
+  });
+
+  // A change is worth its trouble only when no direct train leaves no
+  // earlier and arrives no later. A tie goes to the direct train.
+  const directTimes = direct.connections.map((connection) => ({
+    departs: toMinutesGtfs(connection.departureTime),
+    arrives: toMinutesGtfs(connection.arrivalTime),
+  }));
+  for (const itinerary of withChange.itineraries) {
+    const departs = toMinutesGtfs(itinerary.departureTime);
+    const arrives = toMinutesGtfs(itinerary.arrivalTime);
+    const beaten = directTimes.some(
+      (train) => train.departs >= departs && train.arrives <= arrives,
+    );
+    if (!beaten) journeys.push({ changes: 1, ...itinerary });
+  }
+
+  journeys.sort(
+    (a, b) => inOrder(a, b, input.sortBy) || a.changes - b.changes,
+  );
+
+  return {
+    status: "ok",
+    date: direct.date,
+    from: direct.from,
+    to: direct.to,
+    via: direct.via,
+    sortBy: input.sortBy,
+    journeys: journeys.slice(0, input.limit),
+  };
+}
+
+function inOrder(a: Journey, b: Journey, sortBy: SortBy): number {
+  switch (sortBy) {
+    case "earliest_departure":
+      return (
+        a.departureTime.localeCompare(b.departureTime) ||
+        a.totalDurationMinutes - b.totalDurationMinutes
+      );
+    case "earliest_arrival":
+      return (
+        a.arrivalTime.localeCompare(b.arrivalTime) ||
+        a.totalDurationMinutes - b.totalDurationMinutes
+      );
+    case "shortest_trip":
+      return (
+        a.totalDurationMinutes - b.totalDurationMinutes ||
+        a.departureTime.localeCompare(b.departureTime)
+      );
+  }
+}
