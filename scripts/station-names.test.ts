@@ -224,8 +224,14 @@ test("far towns typed in full up to the word they share stay ambiguous", () => {
 
 // ── Browsing stations ─────────────────────────────────────────────────────
 
+const FIRST_FIVE = { offset: 0, limit: 5 } as const;
+
 test("the station search finds a name typed in full", () => {
-  const result = searchStations("Nové Mesto nad Váhom", FEED.stopsById, 5);
+  const result = searchStations(
+    "Nové Mesto nad Váhom",
+    FEED.stopsById,
+    FIRST_FIVE,
+  );
 
   assert.deepEqual(
     result.matches.map((match) => match.stopName),
@@ -234,7 +240,7 @@ test("the station search finds a name typed in full", () => {
 });
 
 test("the station search ranks a whole word above a longer word", () => {
-  const result = searchStations("Dub", FEED.stopsById, 5);
+  const result = searchStations("Dub", FEED.stopsById, FIRST_FIVE);
 
   const [first, second] = result.matches;
   assert.equal(first?.stopName, "Dub n.Vodou");
@@ -243,7 +249,7 @@ test("the station search ranks a whole word above a longer word", () => {
 });
 
 test("the station search ranks a name the words begin above one they sit inside", () => {
-  const result = searchStations("Nové Mesto", FEED.stopsById, 5);
+  const result = searchStations("Nové Mesto", FEED.stopsById, FIRST_FIVE);
 
   assert.deepEqual(
     result.matches.map((match) => match.stopName),

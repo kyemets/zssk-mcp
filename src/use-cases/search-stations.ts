@@ -1,4 +1,5 @@
 import type { Station } from "../entities/station.js";
+import { pageOfList, type Page } from "./page-of-list.js";
 import {
   fitOfName,
   NAME_FIT,
@@ -15,6 +16,8 @@ export type StationMatch = Readonly<{
 export type SearchStationsResult = Readonly<{
   status: "ok";
   query: string;
+  found: number;
+  nextOffset: number | null;
   matches: ReadonlyArray<StationMatch>;
 }>;
 
@@ -25,7 +28,7 @@ export type SearchStationsResult = Readonly<{
 export function searchStations(
   query: string,
   stops: ReadonlyMap<string, Station>,
-  limit: number,
+  page: Page,
 ): SearchStationsResult {
   const typed = wordsOfName(query);
 
@@ -39,5 +42,6 @@ export function searchStations(
   hits.sort(
     (a, b) => b.score - a.score || a.stopName.localeCompare(b.stopName),
   );
-  return { status: "ok", query, matches: hits.slice(0, limit) };
+  const { found, nextOffset, entries } = pageOfList(hits, page);
+  return { status: "ok", query, found, nextOffset, matches: entries };
 }

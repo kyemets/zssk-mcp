@@ -6,6 +6,7 @@ import {
   type FindTransferResult,
   type Leg,
 } from "./find-connection-with-transfer.js";
+import { pageOfList, WHOLE_LIST } from "./page-of-list.js";
 import { toMinutesGtfs } from "./service-calendar.js";
 
 // The question both searches take; the planner asks it of each.
@@ -42,22 +43,23 @@ export type PlanTripResult =
       toStations: ReadonlyArray<string>;
       via: string | null;
       sortBy: SortBy;
+      found: number;
+      nextOffset: number | null;
       journeys: ReadonlyArray<Journey>;
     }>
   | Exclude<FindTransferResult, { status: "ok" }>;
-
-// A change is judged against every direct train of the day, so both
-// searches are asked for all they have and the answer is cut once, at the end.
-const EVERYTHING = Number.POSITIVE_INFINITY;
 
 export function planTrip(
   gtfs: GtfsIndex,
   input: PlanTripInput,
 ): PlanTripResult {
+  // A change is judged against every direct train of the day, so both
+  // searches are asked for all they have and the answer is cut once, at
+  // the end.
   const direct = findConnection(gtfs, {
     ...input,
+    ...WHOLE_LIST,
     line: null,
-    limit: EVERYTHING,
   });
   if (direct.status === "no_match_line") {
     throw new Error("an unknown line was reported though none was asked for");
@@ -66,7 +68,7 @@ export function planTrip(
 
   const withChange = findConnectionWithTransfer(gtfs, {
     ...input,
-    limit: EVERYTHING,
+    ...WHOLE_LIST,
   });
   if (withChange.status !== "ok") return withChange;
 
@@ -103,6 +105,7 @@ export function planTrip(
   journeys.sort(
     (a, b) => inOrder(a, b, input.sortBy) || a.changes - b.changes,
   );
+  const page = pageOfList(journeys, input);
 
   return {
     status: "ok",
@@ -113,7 +116,9 @@ export function planTrip(
     toStations: direct.toStations,
     via: direct.via,
     sortBy: input.sortBy,
-    journeys: journeys.slice(0, input.limit),
+    found: page.found,
+    nextOffset: page.nextOffset,
+    journeys: page.entries,
   };
 }
 

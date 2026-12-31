@@ -174,6 +174,7 @@ const ANY_TRAIN = {
   wheelchairOnly: false,
   sortBy: "earliest_departure",
   line: null,
+  offset: 0,
   limit: 20,
 } as const;
 
@@ -265,6 +266,7 @@ test("station timetable lists the previous service day's post-midnight departure
   const result = getTimetable(feed, {
     station: "Beta",
     date: WED,
+    offset: 0,
     limit: 20,
     operator: null,
     trainTypes: null,
@@ -398,6 +400,8 @@ test("reachability counts an overnight train and a change after midnight", () =>
     departureAfter: "00:00",
     withinMinutes: 120,
     maxTransfers: 1,
+    offset: 0,
+    limit: 200,
   });
   assert(result.status === "ok");
   assert.deepEqual(
@@ -450,6 +454,8 @@ test("reachability finds a change when a later departure is listed first at the 
     departureAfter: "00:00",
     withinMinutes: 120,
     maxTransfers: 1,
+    offset: 0,
+    limit: 200,
   });
   assert(result.status === "ok");
   assert.deepEqual(

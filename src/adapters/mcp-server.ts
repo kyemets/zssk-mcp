@@ -33,9 +33,26 @@ const SORT_BY_VALUES = [
   "shortest_trip",
 ] as const;
 
-// A chat answer has room for about this many journeys; a later
-// departure_after brings the next ones.
+// A chat answer has room for about this many journeys, or this many
+// stations that can be reached; `offset` brings the next ones.
 const MAX_JOURNEYS = 20;
+const MAX_REACHABLE_STATIONS = 200;
+
+// What every answer with a list says about the rest of the list.
+const MORE_NOTE =
+  " The answer says how many results fit the question (`found`) and whether " +
+  "the list goes on: `nextOffset` is null when it ends here, otherwise the " +
+  "same call with `offset` set to it returns the results that follow.";
+
+const OFFSET_INPUT = z
+  .number()
+  .int()
+  .min(0)
+  .optional()
+  .describe(
+    "Where in the list the answer starts. Default 0. Pass the `nextOffset` " +
+      "of the previous answer to get the results that follow it.",
+  );
 
 const OPERATOR_DESCRIPTION =
   "Optional operator filter. Accepts agency name substring or short code: " +
@@ -148,8 +165,8 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "leaves no earlier and arrives no later. Each journey has `changes` " +
         "(0 or 1), its total duration and one or two `legs`; with a change it " +
         "also says where to change and how long the wait is (5 to 180 " +
-        "minutes). At most 20 journeys come back; ask again with a later " +
-        "departure_after for the rest." +
+        "minutes). One answer holds 20 journeys." +
+        MORE_NOTE +
         PLACE_NOTE +
         LINES_NOTE +
         OVERNIGHT_NOTE,
@@ -185,6 +202,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           .enum(SORT_BY_VALUES)
           .optional()
           .describe(SORT_BY_DESCRIPTION),
+        offset: OFFSET_INPUT,
       },
     },
     async (args) =>
@@ -200,6 +218,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           via: args.via ?? null,
           wheelchairOnly: args.wheelchair_only ?? false,
           sortBy: args.sort_by ?? "earliest_departure",
+          offset: args.offset ?? 0,
           limit: MAX_JOURNEYS,
         }),
       ),
@@ -213,7 +232,9 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "Find DIRECT train connections between two Slovak railway stations or towns " +
         "on a given date. " +
         "Use it when only direct trains are wanted or to filter by line; " +
-        "plan_trip also offers journeys with a change." +
+        "plan_trip also offers journeys with a change. One answer holds 20 " +
+        "trains." +
+        MORE_NOTE +
         PLACE_NOTE +
         LINES_NOTE +
         OVERNIGHT_NOTE,
@@ -249,6 +270,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           .enum(SORT_BY_VALUES)
           .optional()
           .describe(SORT_BY_DESCRIPTION),
+        offset: OFFSET_INPUT,
         line: z
           .string()
           .min(1)
@@ -275,6 +297,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           wheelchairOnly: args.wheelchair_only ?? false,
           sortBy: args.sort_by ?? "earliest_departure",
           line: args.line ?? null,
+          offset: args.offset ?? 0,
           limit: MAX_JOURNEYS,
         }),
       ),
@@ -291,7 +314,9 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "no change is made inside the town being left. Two trains that " +
         "share several stations are offered once, changing where the wait is " +
         "longest, and a journey is left out when another leaves no earlier and " +
-        "arrives no later. plan_trip gives these together with direct trains." +
+        "arrives no later. plan_trip gives these together with direct trains. " +
+        "One answer holds 20 journeys." +
+        MORE_NOTE +
         PLACE_NOTE +
         LINES_NOTE +
         OVERNIGHT_NOTE,
@@ -324,6 +349,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           .enum(SORT_BY_VALUES)
           .optional()
           .describe(SORT_BY_DESCRIPTION),
+        offset: OFFSET_INPUT,
       },
     },
     async (args) =>
@@ -339,6 +365,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           via: args.via ?? null,
           wheelchairOnly: args.wheelchair_only ?? false,
           sortBy: args.sort_by ?? "earliest_departure",
+          offset: args.offset ?? 0,
           limit: MAX_JOURNEYS,
         }),
       ),
@@ -350,6 +377,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
       title: "Station timetable",
       description:
         "List departures from a Slovak railway station on a given date, sorted by time." +
+        MORE_NOTE +
         LINES_NOTE +
         OVERNIGHT_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -366,6 +394,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           .max(200)
           .optional()
           .describe("Max rows to return. Default 20."),
+        offset: OFFSET_INPUT,
         operator: z.string().min(1).optional().describe(OPERATOR_DESCRIPTION),
         train_types: z
           .array(z.string().min(1))
@@ -391,6 +420,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         getTimetable(gtfs, {
           station: args.station,
           date: args.date,
+          offset: args.offset ?? 0,
           limit: args.limit ?? 20,
           operator: args.operator ?? null,
           trainTypes: args.train_types ?? null,
@@ -439,9 +469,11 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
     {
       title: "Find stations near a coordinate",
       description:
-        "Return stations within a given radius of a lat/lon, sorted by distance. " +
+        "Return stations within a given radius of a lat/lon, sorted by distance, " +
+        "50 to an answer. " +
         "Uses haversine on station coordinates from stops.txt. Stations with unknown " +
-        "coordinates in the feed are skipped.",
+        "coordinates in the feed are skipped." +
+        MORE_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         lat: z
@@ -460,6 +492,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           .max(500)
           .optional()
           .describe("Search radius in km. Default 10, max 500."),
+        offset: OFFSET_INPUT,
       },
     },
     async (args) =>
@@ -468,6 +501,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           lat: args.lat,
           lon: args.lon,
           radiusKm: args.radius_km ?? 10,
+          offset: args.offset ?? 0,
         }),
       ),
   );
@@ -481,7 +515,8 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "fits, best first (whole name > whole words > a word still being typed " +
         "> letters inside the name), up to `limit`. Use this to browse " +
         "candidates before picking a from/to/via value. " +
-        NAME_SPELLING_NOTE,
+        NAME_SPELLING_NOTE +
+        MORE_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         query: z
@@ -495,11 +530,15 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           .max(100)
           .optional()
           .describe("Max rows. Default 20."),
+        offset: OFFSET_INPUT,
       },
     },
     async (args) =>
       answer((gtfs) =>
-        searchStations(args.query, gtfs.stopsById, args.limit ?? 20),
+        searchStations(args.query, gtfs.stopsById, {
+          offset: args.offset ?? 0,
+          limit: args.limit ?? 20,
+        }),
       ),
   );
 
@@ -665,7 +704,9 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
       description:
         "Convenience wrapper over get_timetable. Uses 'now' in Europe/Bratislava to " +
         "pick today's date and the current HH:MM, then returns the next `limit` " +
-        "departures from a fuzzy-matched station. Useful for 'what's next at Žilina?'." +
+        "departures from a fuzzy-matched station. Useful for 'what's next at Žilina?'. " +
+        "`found` says how many trains are still to leave today; get_timetable " +
+        "lists the whole day." +
         LINES_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
@@ -676,6 +717,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
     async (args) => answer((gtfs) => nextDeparturesFrom(gtfs, {
       station: args.station,
       limit: args.limit ?? 10,
+      now: new Date(),
     })),
   );
 
@@ -725,7 +767,8 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "`departure_after`, with total travel time ≤ `within_minutes`. Direct-only " +
         "by default (`max_transfers=0`); set `max_transfers=1` to include one " +
         "interchange (5-min minimum wait). Results sorted by shortest duration, " +
-        "capped at 200 stations.",
+        "200 to an answer." +
+        MORE_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         from: z.string().min(1).describe("Departure station name (fuzzy matched)."),
@@ -733,6 +776,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         departure_after: z.string().regex(TIME_REGEX).optional().describe("Earliest departure HH:MM (24h). Default 00:00."),
         within_minutes: z.number().int().min(10).max(480).optional().describe("Travel-time budget in minutes. Default 120, max 480 (8h)."),
         max_transfers: z.union([z.literal(0), z.literal(1)]).optional().describe("0 = direct only (default), 1 = allow one change."),
+        offset: OFFSET_INPUT,
       },
     },
     async (args) => answer((gtfs) => findReachableStations(gtfs, {
@@ -741,6 +785,8 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
       departureAfter: args.departure_after ?? "00:00",
       withinMinutes: args.within_minutes ?? 120,
       maxTransfers: args.max_transfers ?? 0,
+      offset: args.offset ?? 0,
+      limit: MAX_REACHABLE_STATIONS,
     })),
   );
 
@@ -774,7 +820,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
     {
       title: "Render reachable stations as an SVG isochrone map",
       description:
-        "Run find_reachable_stations and render the result as a dot map. The origin is " +
+        "Run find_reachable_stations and render all it finds as a dot map. The origin is " +
         "marked with a bold ring; each reachable station is a colored dot (green=fast, " +
         "red=slow on a linear HSL scale from 0 to within_minutes). Stations reached " +
         "with a transfer are visually identical to direct ones — the `via` info is in " +

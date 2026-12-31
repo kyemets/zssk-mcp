@@ -2,6 +2,7 @@ import type { GtfsIndex } from "../entities/gtfs-index.js";
 import type { Station } from "../entities/station.js";
 import type { Trip } from "../entities/trip.js";
 import type { StopTime } from "../entities/stop-time.js";
+import { pageOfList } from "./page-of-list.js";
 import { resolvePlace } from "./resolve-place.js";
 import { resolveStation } from "./resolve-station.js";
 import { resolveAgencies } from "./resolve-agency.js";
@@ -32,6 +33,8 @@ export type FindTransferInput = Readonly<{
   via: string | null;
   wheelchairOnly: boolean;
   sortBy: SortBy;
+  // Which part of the list the answer holds (see Page).
+  offset: number;
   limit: number;
 }>;
 
@@ -86,6 +89,8 @@ export type FindTransferResult =
       toStations: ReadonlyArray<string>;
       via: string | null;
       sortBy: SortBy;
+      found: number;
+      nextOffset: number | null;
       itineraries: ReadonlyArray<Itinerary>;
     }>
   | Readonly<{
@@ -434,6 +439,7 @@ export function findConnectionWithTransfer(
   });
 
   sortItineraries(itineraries, input.sortBy);
+  const page = pageOfList(itineraries, input);
 
   return {
     status: "ok",
@@ -444,7 +450,9 @@ export function findConnectionWithTransfer(
     toStations: toStations.map((station) => station.stopName),
     via: viaStopName,
     sortBy: input.sortBy,
-    itineraries: itineraries.slice(0, input.limit),
+    found: page.found,
+    nextOffset: page.nextOffset,
+    itineraries: page.entries,
   };
 }
 

@@ -1,10 +1,13 @@
 import type { GtfsIndex } from "../entities/gtfs-index.js";
 import { haversineKm } from "./geo-distance.js";
+import { pageOfList } from "./page-of-list.js";
 
 export type FindStationsNearbyInput = Readonly<{
   lat: number;
   lon: number;
   radiusKm: number;
+  // Where in the list, nearest first, the answer starts (see Page).
+  offset: number;
 }>;
 
 export type NearbyStation = Readonly<{
@@ -20,6 +23,8 @@ export type FindStationsNearbyResult =
       status: "ok";
       center: Readonly<{ lat: number; lon: number }>;
       radiusKm: number;
+      found: number;
+      nextOffset: number | null;
       stations: ReadonlyArray<NearbyStation>;
     }>
   | Readonly<{ status: "invalid_coordinates"; reason: string }>;
@@ -71,11 +76,14 @@ export function findStationsNearby(
   }
 
   hits.sort((a, b) => a.distanceKm - b.distanceKm);
+  const page = pageOfList(hits, { offset: input.offset, limit: MAX_RESULTS });
   return {
     status: "ok",
     center: { lat: input.lat, lon: input.lon },
     radiusKm: input.radiusKm,
-    stations: hits.slice(0, MAX_RESULTS),
+    found: page.found,
+    nextOffset: page.nextOffset,
+    stations: page.entries,
   };
 }
 

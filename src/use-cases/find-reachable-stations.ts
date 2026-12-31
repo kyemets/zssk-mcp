@@ -1,5 +1,6 @@
 import type { GtfsIndex } from "../entities/gtfs-index.js";
 import type { Station } from "../entities/station.js";
+import { pageOfList } from "./page-of-list.js";
 import { resolveStation } from "./resolve-station.js";
 import {
   serviceRunsOn,
@@ -16,6 +17,9 @@ export type FindReachableInput = Readonly<{
   departureAfter: string;
   withinMinutes: number;
   maxTransfers: 0 | 1;
+  // Which part of the list the answer holds (see Page).
+  offset: number;
+  limit: number;
 }>;
 
 export type ReachableStation = Readonly<{
@@ -35,6 +39,8 @@ export type FindReachableResult =
       date: string;
       withinMinutes: number;
       maxTransfers: 0 | 1;
+      found: number;
+      nextOffset: number | null;
       stations: ReadonlyArray<ReachableStation>;
     }>
   | Readonly<{ status: "ambiguous"; which: "from"; candidates: ReadonlyArray<StationCandidate> }>
@@ -45,7 +51,6 @@ export type FindReachableResult =
 // find_connection_with_transfer so the two tools agree on what counts as a
 // feasible change.
 const MIN_TRANSFER_MINUTES = 5;
-const MAX_RESULTS = 200;
 
 // Answer "from A, within N minutes of travel starting after time T on date D,
 // where can I get to?". Direct-only by default; set maxTransfers=1 to also
@@ -179,6 +184,7 @@ export function findReachableStations(
     a.durationMinutes - b.durationMinutes
     || a.stopName.localeCompare(b.stopName),
   );
+  const page = pageOfList(stations, input);
 
   return {
     status: "ok",
@@ -186,7 +192,9 @@ export function findReachableStations(
     date: input.date,
     withinMinutes: input.withinMinutes,
     maxTransfers: input.maxTransfers,
-    stations: stations.slice(0, MAX_RESULTS),
+    found: page.found,
+    nextOffset: page.nextOffset,
+    stations: page.entries,
   };
 }
 
