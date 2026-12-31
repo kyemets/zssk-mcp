@@ -1,5 +1,13 @@
 import type { GtfsIndex } from "../entities/gtfs-index.js";
-import { serviceRunsOn, toGtfsDate, checkDateInRange, toMinutesGtfs } from "./service-calendar.js";
+import {
+  serviceRunsOn,
+  toGtfsDate,
+  checkDateInRange,
+  toMinutesGtfs,
+  momentAt,
+  dateTimesOffDate,
+  type DateTimesOffDate,
+} from "./service-calendar.js";
 import { detectBorderCrossing } from "./border-crossing.js";
 import { buildBookingLink, type BookingLink } from "./booking-link.js";
 import { buildBadges, type Badge } from "./badges.js";
@@ -10,7 +18,7 @@ export type CompareTripsInput = Readonly<{
 }>;
 
 export type ComparedTrip =
-  | Readonly<{
+  | (Readonly<{
       tripId: string;
       status: "ok";
       trainNumber: string;
@@ -28,7 +36,8 @@ export type ComparedTrip =
       borderCountries: ReadonlyArray<string>;
       booking: BookingLink;
       badges: ReadonlyArray<Badge>;
-    }>
+    }> &
+      DateTimesOffDate)
   | Readonly<{ tripId: string; status: "trip_not_found" }>
   | Readonly<{ tripId: string; status: "not_running"; date: string }>;
 
@@ -95,6 +104,10 @@ export function compareTrips(gtfs: GtfsIndex, input: CompareTripsInput): Compare
       toStop: toName,
       departureTime: first.departureTime.slice(0, 5),
       arrivalTime: last.arrivalTime.slice(0, 5),
+      ...dateTimesOffDate(input.date, {
+        departMinutes: toMinutesGtfs(first.departureTime),
+        arrivalMinutes: toMinutesGtfs(last.arrivalTime),
+      }),
       durationMinutes: toMinutesGtfs(last.arrivalTime) - toMinutesGtfs(first.departureTime),
       stops: stopTimes.length,
       wheelchairAccessible: trip.wheelchairAccessible,
@@ -103,8 +116,7 @@ export function compareTrips(gtfs: GtfsIndex, input: CompareTripsInput): Compare
       booking: buildBookingLink(agency, {
         from: fromName,
         to: toName,
-        date: input.date,
-        departureTime: first.departureTime.slice(0, 5),
+        leaves: momentAt(input.date, toMinutesGtfs(first.departureTime)),
       }),
       badges: buildBadges({
         wheelchairAccessible: trip.wheelchairAccessible,

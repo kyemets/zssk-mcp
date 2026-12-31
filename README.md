@@ -127,6 +127,7 @@ scripts/
   station-names.test.ts   offline checks for how a typed name is matched against the feed's spelling
   paging.test.ts          offline checks that every list says how long it is and can be read to its end
   last-train.test.ts      offline checks for the latest-first order and for journeys that run on into the next morning
+  after-midnight.test.ts  offline checks for the day and hour next to a clock after midnight, booking links, and questions that name such a clock
 .cache/             ignored by git — GTFS zip and extracted files
 ```
 
@@ -209,9 +210,11 @@ three more optional arguments:
   (fuzzy-matched). For direct search, the trip must visit via strictly
   between from and to. For transfer search, via may be the interchange or
   lie on either leg. Unknown via returns `no_match` with `which: "via"`.
-- **`arrive_by: string`** (`HH:MM`, 24h) — upper bound on arrival time at
+- **`arrive_by: string`** (`HH:MM`) — upper bound on arrival time at
   the destination. Pair with `departure_after` to bracket a travel window.
-  `arrive_by` alone gives "last train arriving by X".
+  `arrive_by` alone gives "last train arriving by X". Both take hours past
+  midnight, up to `47:59`: `arrive_by: "25:00"` is "there by one in the
+  morning" (see Trains across midnight).
 - **`wheelchair_only: boolean`** — restricts results to trips explicitly
   marked `wheelchair_accessible=1` in `trips.txt`. Trips with unknown
   status (`0`) are excluded.
@@ -359,6 +362,37 @@ evening and calls at your station at `00:22`.
 Applies to `plan_trip`, `find_connection`, `find_connection_with_transfer`,
 `get_timetable`, `next_departures_from`, `render_timetable_chart`,
 `find_reachable_stations` and `render_reachable_map`.
+
+**Which day and hour that is.** A clock that is not on the date asked for
+has the calendar day and hour next to it, in `departureDateTime` or
+`arrivalDateTime`:
+
+```json
+{ "departureTime": "22:50", "arrivalTime": "34:30", "arrivalDateTime": "2027-01-13T10:30" }
+```
+
+- A clock on the date itself has no such field, so the field is also the
+  sign that the moment is on another day. The clocks themselves stay as
+  they are: lists are sorted by them, and questions take them.
+- It is there for a journey, for each of its legs, for a departure in a
+  station's timetable, for a station reached, and for a train looked up
+  on its own, stop by stop: `plan_trip`, `find_connection`,
+  `find_connection_with_transfer`, `get_timetable`, `next_departures_from`,
+  `find_reachable_stations`, `find_trip_by_number`, `compare_trips`,
+  `get_trip_geojson` and the summary of `render_trip_route`. Times are
+  local, without a zone.
+- In a timetable, a train of the day before that pulled in before midnight
+  and leaves after it has its arrival the evening before:
+  `"arrivalTime": "23:57", "arrivalDateTime": "2027-01-11T23:57"`.
+- A booking link asks for the day and hour the train leaves:
+  `date=2027-01-13&time=03:10` for a departure written `27:10`.
+- `departure_after` and `arrive_by` take the same clocks, up to `47:59`,
+  so one read in an answer can be sent back. `arrive_by: "25:00"` keeps
+  the journeys that are there by one in the morning. `departure_after:
+  "24:30"` searches what is left of that date's timetable; the next
+  morning's own trains are in the answer for the next date.
+- Drawings keep the timetable's clocks: the route diagram, the maps and
+  the timetable chart are labelled as before.
 
 </details>
 
@@ -672,6 +706,9 @@ claude mcp list
 - `plan_trip` between cities with both kinds of journey (Kúty → Trnava) → direct trains and changes interleaved by time, no change that a direct train beats.
 - `sort_by: "latest_departure"` from Žilina to Bratislava hl.st. → the night train at `27:10` first, then `21:28`; with `arrive_by: "17:00"` the first journey is the last one that arrives by then.
 - `plan_trip` from Bratislava hl.st. to Zvolen osob.st. on a weekday → no journey that leaves at 22:50 and arrives at 10:30 the next day by way of Košice.
+- `arrive_by: "25:00"` from Bratislava hl.st. to Trenčín → the journeys that are there by one in the morning, among them the train at `22:55` with `"arrivalTime": "24:20"` and an `arrivalDateTime` of the next day at `00:20`; `arrive_by: "48:00"` is refused.
+- `sort_by: "latest_departure"` from Žilina to Bratislava hl.st. → the first journey says `"departureDateTime": "…T03:10"` on the day after the date, and its booking link asks for that day at `03:10`.
+- `get_timetable` at Galanta → the first train of the day, which pulled in at `23:56`, has an `arrivalDateTime` of the evening before.
 - A busy pair (`from: "Bratislava"`, `to: "Trnava"`) → `found` well above 20 and `nextOffset: 20`; the same call with `offset: 20` continues the list, and the last answer has `nextOffset: null`.
 - `next_departures_from` at Bratislava hl.st. late on a weekday evening → still lists trains, with `found` counting those left today.
 - Weekend / past date → `serviceRunsOn` filters correctly.

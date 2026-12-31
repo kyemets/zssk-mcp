@@ -9,6 +9,9 @@ import {
   checkDateInRange,
   toMinutesGtfs,
   toClock,
+  momentAt,
+  dateTimesOffDate,
+  type DateTimesOffDate,
   boardingServiceDays,
 } from "./service-calendar.js";
 import { matchesTrainTypes, normalizeTrainTypes } from "./train-category.js";
@@ -73,7 +76,8 @@ export type Connection = Readonly<{
   borderCountries: ReadonlyArray<string>;
   booking: BookingLink;
   badges: ReadonlyArray<Badge>;
-}>;
+}> &
+  DateTimesOffDate;
 
 type StationCandidate = Readonly<{ stopId: string; stopName: string }>;
 type Which = "from" | "to" | "via";
@@ -283,8 +287,7 @@ export function findConnection(
         const booking = buildBookingLink(agency, {
           from: fromStation.stopName,
           to: toStation.stopName,
-          date: input.date,
-          departureTime: toClock(departMinutes),
+          leaves: momentAt(input.date, departMinutes),
         });
 
         connections.push({
@@ -299,6 +302,7 @@ export function findConnection(
           toStop: toStation.stopName,
           departureTime: toClock(departMinutes),
           arrivalTime: toClock(arrivalMinutes),
+          ...dateTimesOffDate(input.date, { departMinutes, arrivalMinutes }),
           durationMinutes: arrivalMinutes - departMinutes,
           intermediateStops: arrival.stopSequence - depart.stopSequence - 1,
           wheelchairAccessible: trip.wheelchairAccessible,

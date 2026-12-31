@@ -4,6 +4,9 @@ import {
   toGtfsDate,
   checkDateInRange,
   toMinutesGtfs,
+  momentAt,
+  dateTimesOffDate,
+  type DateTimesOffDate,
 } from "./service-calendar.js";
 import { buildBookingLink, type BookingLink } from "./booking-link.js";
 import { detectBorderCrossing } from "./border-crossing.js";
@@ -23,7 +26,8 @@ export type StopVisit = Readonly<{
   arrivalTime: string;
   departureTime: string;
   platformCode: string | null;
-}>;
+}> &
+  DateTimesOffDate;
 
 export type TripDetails = Readonly<{
   tripId: string;
@@ -44,7 +48,8 @@ export type TripDetails = Readonly<{
   booking: BookingLink;
   badges: ReadonlyArray<Badge>;
   stops: ReadonlyArray<StopVisit>;
-}>;
+}> &
+  DateTimesOffDate;
 
 export type FindTripByNumberResult =
   | Readonly<{
@@ -111,8 +116,7 @@ export function findTripByNumber(
     const booking = buildBookingLink(agency, {
       from: fromName,
       to: toName,
-      date: input.date,
-      departureTime: firstStop.departureTime.slice(0, 5),
+      leaves: momentAt(input.date, toMinutesGtfs(firstStop.departureTime)),
     });
 
     matches.push({
@@ -130,6 +134,10 @@ export function findTripByNumber(
       toStop: toName,
       departureTime: firstStop.departureTime.slice(0, 5),
       arrivalTime: lastStop.arrivalTime.slice(0, 5),
+      ...dateTimesOffDate(input.date, {
+        departMinutes: toMinutesGtfs(firstStop.departureTime),
+        arrivalMinutes: toMinutesGtfs(lastStop.arrivalTime),
+      }),
       durationMinutes:
         toMinutesGtfs(lastStop.arrivalTime) -
         toMinutesGtfs(firstStop.departureTime),
@@ -151,6 +159,10 @@ export function findTripByNumber(
           stopName: station?.stopName ?? st.stopId,
           arrivalTime: st.arrivalTime.slice(0, 5),
           departureTime: st.departureTime.slice(0, 5),
+          ...dateTimesOffDate(input.date, {
+            departMinutes: toMinutesGtfs(st.departureTime),
+            arrivalMinutes: toMinutesGtfs(st.arrivalTime),
+          }),
           platformCode: station?.platformCode ?? null,
         };
       }),

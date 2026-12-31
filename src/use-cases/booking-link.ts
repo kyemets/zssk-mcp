@@ -1,4 +1,5 @@
 import type { Agency } from "../entities/agency.js";
+import type { Moment } from "./service-calendar.js";
 
 export type BookingLink = Readonly<{
   provider: string;
@@ -14,20 +15,21 @@ const BEST_EFFORT_NOTE =
   "Best-effort deep-link. The booking portal may ignore query params and " +
   "land on its homepage — in that case fill the form manually.";
 
+// A booking site is asked for the day and hour the train really leaves: a
+// departure written 27:10 is 03:10 on the day after the searched date.
 export function buildBookingLink(
   agency: Agency | undefined,
   journey: Readonly<{
     from: string;
     to: string;
-    date: string;
-    departureTime: string;
+    leaves: Moment;
   }>,
 ): BookingLink {
   const qs = new URLSearchParams({
     from: journey.from,
     to: journey.to,
-    date: journey.date,
-    time: journey.departureTime,
+    date: journey.leaves.isoDate,
+    time: journey.leaves.clock,
   }).toString();
 
   const agencyId = agency?.agencyId ?? "";

@@ -1,5 +1,12 @@
 import type { GtfsIndex } from "../entities/gtfs-index.js";
-import { serviceRunsOn, toGtfsDate, checkDateInRange, toMinutesGtfs } from "./service-calendar.js";
+import {
+  serviceRunsOn,
+  toGtfsDate,
+  checkDateInRange,
+  toMinutesGtfs,
+  dateTimesOffDate,
+  type DateTimesOffDate,
+} from "./service-calendar.js";
 import { detectBorderCrossing } from "./border-crossing.js";
 
 export type RenderTripRouteInput = Readonly<{
@@ -26,7 +33,8 @@ export type RenderTripRouteResult =
         wheelchairAccessible: 0 | 1 | 2;
         international: boolean;
         borderCountries: ReadonlyArray<string>;
-      }>;
+      }> &
+        DateTimesOffDate;
     }>
   | Readonly<{ status: "trip_not_found"; tripId: string }>
   | Readonly<{ status: "not_running"; tripId: string; date: string }>
@@ -117,6 +125,10 @@ export function renderTripRoute(gtfs: GtfsIndex, input: RenderTripRouteInput): R
       toStop,
       departureTime: first.departureTime.slice(0, 5),
       arrivalTime: last.arrivalTime.slice(0, 5),
+      ...dateTimesOffDate(input.date, {
+        departMinutes: toMinutesGtfs(first.departureTime),
+        arrivalMinutes: toMinutesGtfs(last.arrivalTime),
+      }),
       durationMinutes: duration,
       stops: stopTimes.length,
       wheelchairAccessible: trip.wheelchairAccessible,

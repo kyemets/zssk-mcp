@@ -11,6 +11,9 @@ import {
   checkDateInRange,
   toMinutesGtfs,
   toClock,
+  momentAt,
+  dateTimesOffDate,
+  type DateTimesOffDate,
   boardingServiceDays,
   onwardServiceDays,
   followingServiceDays,
@@ -61,7 +64,8 @@ export type Leg = Readonly<{
   wheelchairAccessible: 0 | 1 | 2;
   booking: BookingLink;
   badges: ReadonlyArray<Badge>;
-}>;
+}> &
+  DateTimesOffDate;
 
 export type Itinerary = Readonly<{
   departureTime: string;
@@ -72,7 +76,8 @@ export type Itinerary = Readonly<{
   international: boolean;
   borderCountries: ReadonlyArray<string>;
   legs: readonly [Leg, Leg];
-}>;
+}> &
+  DateTimesOffDate;
 
 type StationCandidate = Readonly<{ stopId: string; stopName: string }>;
 type Which = "from" | "to" | "via";
@@ -433,6 +438,10 @@ export function findConnectionWithTransfer(
     return {
       departureTime: toClock(change.departMinutes),
       arrivalTime: toClock(change.arriveMinutes),
+      ...dateTimesOffDate(input.date, {
+        departMinutes: change.departMinutes,
+        arrivalMinutes: change.arriveMinutes,
+      }),
       transferAt: hubStation?.stopName ?? change.hub.stopId,
       transferWaitMinutes: change.waitMinutes,
       totalDurationMinutes: change.arriveMinutes - change.departMinutes,
@@ -550,14 +559,14 @@ function makeLeg(
     toStop: toName,
     departureTime: toClock(departMinutes),
     arrivalTime: toClock(arrivalMinutes),
+    ...dateTimesOffDate(date, { departMinutes, arrivalMinutes }),
     durationMinutes: arrivalMinutes - departMinutes,
     intermediateStops: arr.stopSequence - dep.stopSequence - 1,
     wheelchairAccessible: trip.wheelchairAccessible,
     booking: buildBookingLink(agency, {
       from: fromName,
       to: toName,
-      date,
-      departureTime: toClock(departMinutes),
+      leaves: momentAt(date, departMinutes),
     }),
     badges: buildBadges({
       wheelchairAccessible: trip.wheelchairAccessible,

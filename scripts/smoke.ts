@@ -23,7 +23,7 @@ import { renderTripMap } from "../src/use-cases/render-trip-map.js";
 import { renderReachableMap } from "../src/use-cases/render-reachable-map.js";
 import { getTimetable } from "../src/use-cases/get-timetable.js";
 import { listLines } from "../src/use-cases/list-lines.js";
-import { planTrip } from "../src/use-cases/plan-trip.js";
+import { planTrip, type Journey } from "../src/use-cases/plan-trip.js";
 import { checkDelay } from "../src/use-cases/check-delay.js";
 import { resolveAgencies } from "../src/use-cases/resolve-agency.js";
 import { trainCategory } from "../src/use-cases/train-category.js";
@@ -1317,6 +1317,10 @@ async function main(): Promise<void> {
       .map((destination) => ({ origin, destination })),
   );
   let throughTheNight = 0;
+  const dayPlans: Array<{
+    question: typeof bratislavaToTrnava & typeof WHOLE;
+    journeys: ReadonlyArray<Journey>;
+  }> = [];
   for (const { origin, destination } of busyPairs) {
     const question = {
       ...bratislavaToTrnava,
@@ -1329,6 +1333,7 @@ async function main(): Promise<void> {
       today.status === "ok",
       `${origin.stopName} → ${destination.stopName}: ${today.status}`,
     );
+    dayPlans.push({ question, journeys: today.journeys });
     const tomorrow = planTrip(gtfs, { ...question, date: dayAfter });
     // The day after the timetable ends has nothing to measure against.
     if (tomorrow.status !== "ok") continue;
@@ -1358,6 +1363,226 @@ async function main(): Promise<void> {
   }
   console.log(
     `journeys with a change that end after midnight: ${throughTheNight} offered, none beaten by the next morning`,
+  );
+
+  // === clocks after midnight ===
+  console.log(`\n=== clocks after midnight (${weekday}) ===`);
+  // A clock that is not on the searched date has the day and hour next to
+  // it; one that is on it has nothing. What that day and hour must be is
+  // worked out here from the clock alone, apart from the code under test.
+  const daysOn = (days: number) =>
+    new Date(Date.parse(`${weekday}T00:00:00Z`) + days * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+  const spelledOut = (clock: string): string | undefined => {
+    const days = Math.floor(minutesOf(clock) / (24 * 60));
+    if (days === 0) return undefined;
+    const hour = String(Number(clock.slice(0, 2)) - days * 24).padStart(2, "0");
+    return `${daysOn(days)}T${hour}${clock.slice(2)}`;
+  };
+  type Timed = Readonly<{
+    departureTime: string;
+    arrivalTime: string;
+    departureDateTime?: string;
+    arrivalDateTime?: string;
+  }>;
+  const assertSpelledOut = (row: Timed, where: string) => {
+    assert(
+      row.departureDateTime === spelledOut(row.departureTime),
+      `${where}: the departure at ${row.departureTime} says ${row.departureDateTime}`,
+    );
+    assert(
+      row.arrivalDateTime === spelledOut(row.arrivalTime),
+      `${where}: the arrival at ${row.arrivalTime} says ${row.arrivalDateTime}`,
+    );
+  };
+
+  // The trains of the day that run past midnight, stop by stop. On a quiet
+  // day the busiest stations may see none of them, so each is also asked
+  // about as a journey: from its first stop after midnight to its last.
+  const nightPlans: typeof dayPlans = [];
+  for (const [tripId, calls] of gtfs.stopTimesByTrip) {
+    const boarded = calls.find((call) => call.departureTime >= "24:00");
+    const left = calls.at(-1);
+    if (boarded === undefined || left === undefined) continue;
+    const path = getTripGeojson(gtfs, { tripId, date: weekday });
+    // Not every night train runs on this day.
+    if (path.status !== "ok") continue;
+    for (const stop of path.feature.properties.stops) {
+      assertSpelledOut(stop, `trip ${tripId} at ${stop.stopName}`);
+    }
+
+    if (boarded === left) continue;
+    const question = {
+      ...bratislavaToTrnava,
+      ...WHOLE,
+      from: gtfs.stopsById.get(boarded.stopId)?.stopName ?? "",
+      to: gtfs.stopsById.get(left.stopId)?.stopName ?? "",
+    };
+    const answer = planTrip(gtfs, question);
+    // A name that towns far apart share is asked about elsewhere.
+    if (answer.status !== "ok") continue;
+    assert(
+      answer.journeys.some(
+        (journey) =>
+          journey.legs[0].tripId === tripId &&
+          journey.departureTime >= "24:00",
+      ),
+      `${question.from} → ${question.to}: the night train ${tripId} is not offered after midnight`,
+    );
+    nightPlans.push({ question, journeys: answer.journeys });
+  }
+  assert(nightPlans.length > 0, "no train of the day runs past midnight");
+  const plans = [...dayPlans, ...nightPlans];
+  console.log(
+    `night trains checked stop by stop and asked about as journeys: ${nightPlans.length}`,
+  );
+
+  // Every journey and each of its legs. A booking link asks for the day
+  // and hour its leg leaves.
+  let endAfterMidnight = 0;
+  let linksForTheNextDay = 0;
+  for (const { question, journeys } of plans) {
+    const where = `${question.from} → ${question.to}`;
+    for (const journey of journeys) {
+      assertSpelledOut(journey, where);
+      if (journey.arrivalDateTime !== undefined) endAfterMidnight += 1;
+      for (const leg of journey.legs) {
+        assertSpelledOut(leg, `${where}, ${leg.trainNumber}`);
+        const asked = new URL(leg.booking.url).searchParams;
+        const leaves =
+          leg.departureDateTime ?? `${weekday}T${leg.departureTime}`;
+        assert(
+          `${asked.get("date")}T${asked.get("time")}` === leaves,
+          `${where}, ${leg.trainNumber} leaves at ${leaves}, its booking link asks for ${asked.get("date")} ${asked.get("time")}`,
+        );
+        if (leg.departureDateTime !== undefined) linksForTheNextDay += 1;
+      }
+    }
+  }
+  console.log(
+    `journeys that end after midnight: ${endAfterMidnight}, each with its day and hour; booking links for the day after: ${linksForTheNextDay}`,
+  );
+
+  // A clock read in an answer can be sent back as a question. The latest
+  // arrival of a night as a deadline gives the same list again; the first
+  // departure after midnight as a start gives what leaves from then on.
+  let deadlinesSentBack = 0;
+  let startsSentBack = 0;
+  for (const { question, journeys } of plans) {
+    const where = `${question.from} → ${question.to}`;
+    const latestArrival = journeys
+      .map((journey) => journey.arrivalTime)
+      .sort()
+      .at(-1);
+    if (latestArrival !== undefined && latestArrival >= "24:00") {
+      const byThen = planTrip(gtfs, { ...question, arriveBy: latestArrival });
+      assert(
+        byThen.status === "ok" && sameList(byThen.journeys, journeys),
+        `${where}: arrive_by ${latestArrival}, the day's latest arrival, does not give the day's list`,
+      );
+      deadlinesSentBack += 1;
+    }
+    const afterMidnight = journeys.filter(
+      (journey) => journey.departureTime >= "24:00",
+    );
+    const firstAfterMidnight = afterMidnight[0]?.departureTime;
+    if (firstAfterMidnight !== undefined) {
+      const fromThen = planTrip(gtfs, {
+        ...question,
+        departureAfter: firstAfterMidnight,
+      });
+      assert(fromThen.status === "ok", `${where}: ${fromThen.status}`);
+      assert(
+        fromThen.journeys.every(
+          (journey) => journey.departureTime >= firstAfterMidnight,
+        ),
+        `${where}: departure_after ${firstAfterMidnight} offers a journey that leaves sooner`,
+      );
+      // Direct trains are never dropped for another journey's sake.
+      const offered = new Set(
+        fromThen.journeys.map((journey) => JSON.stringify(journey)),
+      );
+      for (const journey of afterMidnight) {
+        assert(
+          journey.changes === 1 || offered.has(JSON.stringify(journey)),
+          `${where}: departure_after ${firstAfterMidnight} loses the train at ${journey.departureTime}`,
+        );
+      }
+      startsSentBack += 1;
+    }
+  }
+  console.log(
+    `clocks sent back as questions: ${deadlinesSentBack} deadlines and ${startsSentBack} starts after midnight`,
+  );
+
+  // Every station's timetable. One case is its own: a train of the day
+  // before that pulled in before midnight and leaves after it. Its arrival
+  // clock is later than its departure clock, and was the evening before.
+  let leaveAfterMidnight = 0;
+  let pulledInTheEveningBefore = 0;
+  for (const station of gtfs.stopsById.values()) {
+    const timetable = getTimetable(gtfs, {
+      ...anyTrain,
+      ...WHOLE,
+      station: station.stopName,
+    });
+    // A name that several stations share is asked about elsewhere.
+    if (timetable.status !== "ok") continue;
+    for (const departure of timetable.departures) {
+      const where = `${station.stopName}, ${departure.trainNumber}`;
+      const arrivedTheEveningBefore =
+        departure.arrivalTime > departure.departureTime;
+      assert(
+        departure.departureDateTime === spelledOut(departure.departureTime),
+        `${where}: the departure at ${departure.departureTime} says ${departure.departureDateTime}`,
+      );
+      assert(
+        departure.arrivalDateTime ===
+          (arrivedTheEveningBefore
+            ? `${daysOn(-1)}T${departure.arrivalTime}`
+            : spelledOut(departure.arrivalTime)),
+        `${where}: the arrival at ${departure.arrivalTime} says ${departure.arrivalDateTime}`,
+      );
+      if (departure.departureDateTime !== undefined) leaveAfterMidnight += 1;
+      if (arrivedTheEveningBefore) pulledInTheEveningBefore += 1;
+    }
+  }
+  console.log(
+    `timetables: ${leaveAfterMidnight} departures after midnight, ${pulledInTheEveningBefore} trains that pulled in the evening before`,
+  );
+
+  // Where one can get to in the evening, and from midnight on where a
+  // night train calls: asked from 24:00, every arrival is one of the day
+  // after.
+  const eveningReach = findReachableStations(gtfs, {
+    ...farReach,
+    ...WHOLE,
+    departureAfter: "20:00",
+  });
+  const nightReach = findReachableStations(gtfs, {
+    ...farReach,
+    ...WHOLE,
+    from: nightPlans[0]?.question.from ?? "",
+    departureAfter: "24:00",
+  });
+  assert(
+    eveningReach.status === "ok" && nightReach.status === "ok",
+    `reach in the evening: ${eveningReach.status}, from midnight: ${nightReach.status}`,
+  );
+  for (const station of [...eveningReach.stations, ...nightReach.stations]) {
+    assert(
+      station.arrivalDateTime === spelledOut(station.arrivalTime),
+      `${station.stopName} is reached at ${station.arrivalTime}, which says ${station.arrivalDateTime}`,
+    );
+  }
+  assert(
+    nightReach.found > 0 &&
+      nightReach.stations.every((station) => station.arrivalTime >= "24:00"),
+    `asked from midnight on, ${nightReach.found} stations are reached, or one of them before midnight`,
+  );
+  console.log(
+    `from ${busiest.stopName} after 20:00: ${eveningReach.stations.filter((station) => station.arrivalDateTime !== undefined).length} of ${eveningReach.found} stations are reached after midnight; from ${nightReach.from} from 24:00 on: ${nightReach.found}`,
   );
 
   // === operator error path ===

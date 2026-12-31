@@ -7,6 +7,8 @@ import {
   checkDateInRange,
   toMinutesGtfs,
   toClock,
+  dateTimesOffDate,
+  type DateTimesOffDate,
   boardingServiceDays,
 } from "./service-calendar.js";
 import { matchesTrainTypes, normalizeTrainTypes } from "./train-category.js";
@@ -44,7 +46,8 @@ export type Departure = Readonly<{
   arrivalTime: string;
   platformCode: string | null;
   wheelchairAccessible: 0 | 1 | 2;
-}>;
+}> &
+  DateTimesOffDate;
 
 type StationCandidate = Readonly<{ stopId: string; stopName: string }>;
 
@@ -135,6 +138,7 @@ export function getTimetable(
       const departureMinutes =
         toMinutesGtfs(st.departureTime) + day.offsetMinutes;
       if (departureMinutes < 0) continue;
+      const arrivalMinutes = toMinutesGtfs(st.arrivalTime) + day.offsetMinutes;
 
       const trip = gtfs.tripsById.get(st.tripId);
       if (!trip) continue;
@@ -185,9 +189,13 @@ export function getTimetable(
         agency: agencyName,
         headsign: trip.headsign,
         departureTime: toClock(departureMinutes),
-        arrivalTime: toClock(
-          toMinutesGtfs(st.arrivalTime) + day.offsetMinutes,
-        ),
+        arrivalTime: toClock(arrivalMinutes),
+        // A train that pulled in before midnight and leaves after it has
+        // its arrival on the evening before the date.
+        ...dateTimesOffDate(input.date, {
+          departMinutes: departureMinutes,
+          arrivalMinutes,
+        }),
         // ŽSR feed has no per-trip platform data — fall back to the station's
         // default platform_code when present.
         platformCode: match.station.platformCode,
