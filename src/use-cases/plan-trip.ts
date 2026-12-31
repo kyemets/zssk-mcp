@@ -7,7 +7,7 @@ import {
   type Leg,
 } from "./find-connection-with-transfer.js";
 import { pageOfList, WHOLE_LIST } from "./page-of-list.js";
-import { toMinutesGtfs } from "./service-calendar.js";
+import { followingServiceDays, toMinutesGtfs } from "./service-calendar.js";
 
 // The question both searches take; the planner asks it of each.
 export type PlanTripInput = FindTransferInput;
@@ -87,12 +87,45 @@ export function planTrip(
     };
   });
 
+  // A journey that runs on past midnight is measured against the next
+  // morning's direct trains too. Those are not offered: they belong to the
+  // next day's answer.
+  const lastArrival = Math.max(
+    ...withChange.itineraries.map((itinerary) =>
+      toMinutesGtfs(itinerary.arrivalTime),
+    ),
+  );
+  const nextDayDirectTimes = followingServiceDays(input.date).flatMap((day) => {
+    if (lastArrival < day.offsetMinutes) return [];
+    const nextDay = findConnection(gtfs, {
+      ...input,
+      ...WHOLE_LIST,
+      date: day.isoDate,
+      departureAfter: "00:00",
+      line: null,
+    });
+    // The day after the timetable ends has no trains to measure against.
+    if (nextDay.status === "date_out_of_range") return [];
+    if (nextDay.status !== "ok") {
+      throw new Error(
+        `${day.isoDate} could not be searched though ${input.date} could: ${nextDay.status}`,
+      );
+    }
+    return nextDay.connections.map((connection) => ({
+      departs: toMinutesGtfs(connection.departureTime) + day.offsetMinutes,
+      arrives: toMinutesGtfs(connection.arrivalTime) + day.offsetMinutes,
+    }));
+  });
+
   // A change is worth its trouble only when no direct train leaves no
   // earlier and arrives no later. A tie goes to the direct train.
-  const directTimes = direct.connections.map((connection) => ({
-    departs: toMinutesGtfs(connection.departureTime),
-    arrives: toMinutesGtfs(connection.arrivalTime),
-  }));
+  const directTimes = [
+    ...direct.connections.map((connection) => ({
+      departs: toMinutesGtfs(connection.departureTime),
+      arrives: toMinutesGtfs(connection.arrivalTime),
+    })),
+    ...nextDayDirectTimes,
+  ];
   for (const itinerary of withChange.itineraries) {
     const departs = toMinutesGtfs(itinerary.departureTime);
     const arrives = toMinutesGtfs(itinerary.arrivalTime);
@@ -138,6 +171,11 @@ function inOrder(a: Journey, b: Journey, sortBy: SortBy): number {
       return (
         a.totalDurationMinutes - b.totalDurationMinutes ||
         a.departureTime.localeCompare(b.departureTime)
+      );
+    case "latest_departure":
+      return (
+        b.departureTime.localeCompare(a.departureTime) ||
+        a.totalDurationMinutes - b.totalDurationMinutes
       );
   }
 }

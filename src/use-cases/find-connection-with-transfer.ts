@@ -13,6 +13,7 @@ import {
   toClock,
   boardingServiceDays,
   onwardServiceDays,
+  followingServiceDays,
   type ServiceDay,
 } from "./service-calendar.js";
 import { matchesTrainTypes, normalizeTrainTypes } from "./train-category.js";
@@ -204,12 +205,16 @@ export function findConnectionWithTransfer(
   const toIds = new Set(toStations.map((station) => station.stopId));
   const allowedTypes = normalizeTrainTypes(input.trainTypes);
 
-  // Every way to change once that fits the question. Most are thrown away
+  // Every way to change once that fits the question, boards a train of the
+  // given service day and is there by `latestArrival`. Most are thrown away
   // below, so only what that choice needs is kept; legs are built for the
   // journeys that survive it.
-  const changes: Change[] = [];
+  const changesBoardedOn = (
+    leg1Day: ServiceDay,
+    latestArrival: number | null,
+  ): Change[] => {
+    const changes: Change[] = [];
 
-  for (const leg1Day of boardingServiceDays(input.date)) {
     // Where each train can still be boarded in the place being left. A
     // train's calls keep the place's order, so the first one found before
     // a change station is the one to board at.
@@ -219,6 +224,7 @@ export function findConnectionWithTransfer(
         const departs =
           toMinutesGtfs(call.departureTime) + leg1Day.offsetMinutes;
         if (departs < afterMinutes) continue;
+        if (latestArrival !== null && departs > latestArrival) continue;
         boardings.set(call.tripId, [
           ...(boardings.get(call.tripId) ?? []),
           call,
@@ -315,9 +321,9 @@ export function findConnectionWithTransfer(
             )
             .find(
               (arrival) =>
-                (arriveByMinutes === null ||
+                (latestArrival === null ||
                   toMinutesGtfs(arrival.arrivalTime) + leg2Day.offsetMinutes <=
-                    arriveByMinutes) &&
+                    latestArrival) &&
                 (viaStopId === null ||
                   intermediate.stopId === viaStopId ||
                   leg1Stops.some(
@@ -354,7 +360,24 @@ export function findConnectionWithTransfer(
         }
       }
     }
-  }
+
+    return changes;
+  };
+
+  const changes = boardingServiceDays(input.date).flatMap((day) =>
+    changesBoardedOn(day, arriveByMinutes),
+  );
+
+  // A journey that runs on past midnight has the next service day's journeys
+  // for rivals as well. Those are not offered here, so only the ones that
+  // could matter are looked for: they are there before the last of this
+  // day's journeys is.
+  const lastArrival = Math.max(
+    ...changes.map((change) => change.arriveMinutes),
+  );
+  const nextDayRivals = followingServiceDays(input.date).flatMap((day) =>
+    lastArrival >= day.offsetMinutes ? changesBoardedOn(day, lastArrival) : [],
+  );
 
   // Two trains that share several stations offer a change at each of them,
   // and it is the same journey every time. Keep the change with the longest
@@ -377,10 +400,12 @@ export function findConnectionWithTransfer(
 
   // A journey is worth offering only if no other leaves no earlier and
   // arrives no later. Without this the answer fills up with every slower
-  // way of catching the same onward train.
+  // way of catching the same onward train, and with nights spent on a
+  // detour that the morning's trains make pointless.
+  const rivals = [...distinct, ...nextDayRivals];
   const worthTaking = distinct.filter(
     (change) =>
-      !distinct.some(
+      !rivals.some(
         (other) =>
           other.departMinutes >= change.departMinutes &&
           other.arriveMinutes <= change.arriveMinutes &&
@@ -477,6 +502,11 @@ function sortItineraries(itineraries: Itinerary[], sortBy: SortBy): void {
         (a, b) =>
           a.totalDurationMinutes - b.totalDurationMinutes ||
           a.departureTime.localeCompare(b.departureTime),
+      );
+      return;
+    case "latest_departure":
+      itineraries.sort((a, b) =>
+        b.departureTime.localeCompare(a.departureTime),
       );
       return;
   }

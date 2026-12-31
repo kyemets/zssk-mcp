@@ -1265,6 +1265,101 @@ async function main(): Promise<void> {
   );
   console.log(`render_reachable_map: all ${wholeReach.found} stations drawn`);
 
+  // === the last train of the day ===
+  console.log(`\n=== the last train of the day (${weekday}) ===`);
+  // Asked from the last train backwards, the list is the day's own list the
+  // other way round, and it opens with the latest departure of them all.
+  const latestFirst = planTrip(gtfs, {
+    ...bratislavaToTrnava,
+    ...WHOLE,
+    sortBy: "latest_departure",
+  });
+  assert(latestFirst.status === "ok", `latest first: ${latestFirst.status}`);
+  assert(
+    latestFirst.journeys.length === wholePlan.journeys.length,
+    `latest first holds ${latestFirst.journeys.length} journeys, the day has ${wholePlan.journeys.length}`,
+  );
+  for (const [index, journey] of latestFirst.journeys.entries()) {
+    const before = latestFirst.journeys[index - 1];
+    assert(
+      before === undefined || before.departureTime >= journey.departureTime,
+      `latest_departure is out of order at ${journey.departureTime}`,
+    );
+  }
+  const lastDeparture = wholePlan.journeys
+    .map((journey) => journey.departureTime)
+    .sort()
+    .at(-1);
+  assert(
+    latestFirst.journeys[0]?.departureTime === lastDeparture,
+    `latest_departure opens with ${latestFirst.journeys[0]?.departureTime}, the last departure is ${lastDeparture}`,
+  );
+  console.log(`the last way from Bratislava to Trnava leaves at ${lastDeparture}`);
+
+  // No journey with a change is offered that a journey of the next morning
+  // makes pointless: one that leaves no earlier and arrives no later.
+  // Checked between the fifteen busiest stations, both ways.
+  const dayAfter = new Date(Date.parse(`${weekday}T00:00:00Z`) + 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+  const minutesOf = (time: string) =>
+    Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+  const busyStations = Array.from(gtfs.stopsById.values())
+    .sort(
+      (a, b) =>
+        (gtfs.stopTimesByStop.get(b.stopId)?.length ?? 0) -
+        (gtfs.stopTimesByStop.get(a.stopId)?.length ?? 0),
+    )
+    .slice(0, 15);
+  const busyPairs = busyStations.flatMap((origin) =>
+    busyStations
+      .filter((destination) => destination.stopId !== origin.stopId)
+      .map((destination) => ({ origin, destination })),
+  );
+  let throughTheNight = 0;
+  for (const { origin, destination } of busyPairs) {
+    const question = {
+      ...bratislavaToTrnava,
+      ...WHOLE,
+      from: origin.stopName,
+      to: destination.stopName,
+    };
+    const today = planTrip(gtfs, question);
+    assert(
+      today.status === "ok",
+      `${origin.stopName} → ${destination.stopName}: ${today.status}`,
+    );
+    const tomorrow = planTrip(gtfs, { ...question, date: dayAfter });
+    // The day after the timetable ends has nothing to measure against.
+    if (tomorrow.status !== "ok") continue;
+    const rivals = tomorrow.journeys
+      .filter((journey) => journey.legs[0].serviceDate === dayAfter)
+      .map((journey) => ({
+        direct: journey.changes === 0,
+        departs: minutesOf(journey.departureTime) + 24 * 60,
+        arrives: minutesOf(journey.arrivalTime) + 24 * 60,
+      }));
+    for (const journey of today.journeys) {
+      if (journey.changes === 0) continue;
+      const departs = minutesOf(journey.departureTime);
+      const arrives = minutesOf(journey.arrivalTime);
+      if (arrives >= 24 * 60) throughTheNight += 1;
+      const rival = rivals.find(
+        (other) =>
+          other.departs >= departs &&
+          other.arrives <= arrives &&
+          (other.direct || other.departs > departs || other.arrives < arrives),
+      );
+      assert(
+        rival === undefined,
+        `${origin.stopName} → ${destination.stopName} ${journey.departureTime}–${journey.arrivalTime} with a change is offered though the next day has a journey from ${rival?.departs} to ${rival?.arrives} minutes`,
+      );
+    }
+  }
+  console.log(
+    `journeys with a change that end after midnight: ${throughTheNight} offered, none beaten by the next morning`,
+  );
+
   // === operator error path ===
   const bogus = findConnection(
     gtfs,
