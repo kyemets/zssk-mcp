@@ -31,6 +31,7 @@ const SORT_BY_VALUES = [
   "earliest_departure",
   "earliest_arrival",
   "shortest_trip",
+  "latest_departure",
 ] as const;
 
 // A chat answer has room for about this many journeys, or this many
@@ -85,7 +86,10 @@ const WHEELCHAIR_DESCRIPTION =
 const SORT_BY_DESCRIPTION =
   "How to sort results. 'earliest_departure' (default) sorts by departure " +
   "time ascending. 'earliest_arrival' sorts by when you land at the " +
-  "destination. 'shortest_trip' sorts by total travel duration.";
+  "destination. 'shortest_trip' sorts by total travel duration. " +
+  "'latest_departure' starts with the last train of the day and goes " +
+  "backwards: use it for 'when is the last train?', and together with " +
+  "arrive_by for 'when do I have to leave to be there by then?'.";
 
 const FROM_DESCRIPTION =
   "Where the journey starts: a station ('Bratislava hl.st.', 'Žilina') or a " +

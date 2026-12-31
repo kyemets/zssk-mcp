@@ -99,6 +99,15 @@ export function onwardServiceDays(isoDate: string): ReadonlyArray<ServiceDay> {
   return serviceDaysAround(isoDate, [-1, 0, 1]);
 }
 
+// The service day after the date. None of its trains is boarded on the
+// date, but a journey that runs on past midnight is measured against them:
+// one may leave later and still be there sooner.
+export function followingServiceDays(
+  isoDate: string,
+): ReadonlyArray<ServiceDay> {
+  return serviceDaysAround(isoDate, [1]);
+}
+
 export type DateRangeBounds = Readonly<{
   feedStartDate: string;
   feedEndDate: string;

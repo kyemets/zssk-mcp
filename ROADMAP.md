@@ -118,6 +118,19 @@ now reads the whole day. The reachability map had the same kind of cut: it
 drew the first 200 stations of what could be 600 or more. It now draws all
 of them. Covered offline by `scripts/paging.test.ts`.
 
+### Nights spent on a detour
+
+A journey with a change was measured only against the trains boarded on
+the same date. One that ran on past midnight therefore stayed in the list
+even when a train of the next morning left later and arrived sooner:
+Bratislava hl.st. at 22:50, a change at Košice, Zvolen at 10:30 the next
+day, 11.7 hours, with a direct train at hand in the morning. On a weekday
+of the 2026/27 timetable that was 524 journeys in 351 of the 1,376 pairs
+between the 40 busiest stations. Such a journey is now measured against
+the next service day's trains as well, direct ones and journeys with a
+change; those trains themselves stay in the next day's answer. Covered
+offline by `scripts/last-train.test.ts`.
+
 ---
 
 ## ✅ Added after v8
@@ -165,6 +178,15 @@ list goes on (`nextOffset`, `null` at its end), and seven tools take
 than by a later `departure_after` works for every sort order and for
 departures the feed writes as `24:10`. Covered offline by
 `scripts/paging.test.ts`.
+
+### The last train
+
+`sort_by: "latest_departure"` in the three route searches lists journeys
+from the last one of the day backwards, so "when is the last train?" is
+the first row of one answer rather than the last row of the last one. With
+`arrive_by` the first row is the latest journey that still arrives in
+time. Trains that leave after midnight belong to the day they started on
+and come first. Covered offline by `scripts/last-train.test.ts`.
 
 ---
 

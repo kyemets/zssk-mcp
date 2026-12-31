@@ -126,6 +126,7 @@ scripts/
   places.test.ts          offline checks for searching by the name of a town (hand-built feeds)
   station-names.test.ts   offline checks for how a typed name is matched against the feed's spelling
   paging.test.ts          offline checks that every list says how long it is and can be read to its end
+  last-train.test.ts      offline checks for the latest-first order and for journeys that run on into the next morning
 .cache/             ignored by git — GTFS zip and extracted files
 ```
 
@@ -238,7 +239,8 @@ silently returning an empty list that looks like "no trains".
 - **`sort_by`** on `plan_trip`, `find_connection` and
   `find_connection_with_transfer`:
   `"earliest_departure"` (default), `"earliest_arrival"` (when you actually
-  arrive), or `"shortest_trip"` (total travel time).
+  arrive), `"shortest_trip"` (total travel time), or `"latest_departure"`
+  (from the last train of the day backwards).
 - Every connection / leg / trip result now carries a **`booking`** object
   with `{ provider, url, note }`. The URL is a best-effort deep-link into
   the operator's booking portal (`ik.zssk.sk` for ZSSK/Trezka, RegioJet
@@ -351,6 +353,8 @@ evening and calls at your station at `00:22`.
   `get_trip_geojson`, `render_trip_map`) take that as their `date`.
 - A change may wait across midnight: the onward train can belong to the
   day before, the same day, or the next one.
+- A journey with a change that runs on past midnight is measured against
+  the next day's trains as well (see Planning a trip).
 
 Applies to `plan_trip`, `find_connection`, `find_connection_with_transfer`,
 `get_timetable`, `next_departures_from`, `render_timetable_chart`,
@@ -398,6 +402,12 @@ and journeys with one change, in one list, 20 to an answer.
 - **A journey with a change is listed only when nothing beats it**: no other
   journey, direct or not, leaves no earlier and arrives no later. A tie
   goes to the direct train.
+- **That holds across midnight.** A journey that ends the next morning is
+  also measured against the trains of the next service day, which the
+  answer itself does not list. Without this a day's list ends with a night
+  spent on a detour: Bratislava hl.st. at 22:50, a change at Košice, Zvolen
+  at 10:30 the next day, though the morning's direct train leaves later and
+  is there sooner.
 - **Two trains are offered once.** When they share several stations, any of
   them would do for the change; the one with the longest wait is given,
   since the arrival is the same and the slack is the largest.
@@ -406,7 +416,7 @@ and journeys with one change, in one list, 20 to an answer.
   Legs have the same fields wherever they appear.
 - It takes the arguments of `find_connection` except `line`.
 
-`find_connection_with_transfer` follows the same two rules among journeys
+`find_connection_with_transfer` follows the same rules among journeys
 with a change, and searches every pair of trains rather than stopping at a
 fixed number. On Banská Bystrica – Košice, which has no direct train, that
 is eleven journeys spread from 04:50 to 18:50.
@@ -414,6 +424,18 @@ is eleven journeys spread from 04:50 to 18:50.
 The older tools stay for narrower questions: `find_connection` for direct
 trains only or a line filter, `find_connection_with_transfer` for journeys
 with a change only.
+
+**The last train.** `sort_by: "latest_departure"` turns the list round: the
+first journey is the last way to leave that day, and the answers that
+follow go back towards the morning.
+
+- With `arrive_by` the first journey is the latest one that still gets
+  there in time: "when do I have to leave to be in Košice by 17:00?".
+- A train that leaves after midnight belongs to the day it started on and
+  comes first, written the way the feed writes it: from Žilina to
+  Bratislava hl.st. the list opens with the night train at `27:10` (03:10
+  the next morning), then the evening's last at `21:28`.
+- Two journeys that leave together: the one that arrives sooner first.
 
 </details>
 
@@ -648,6 +670,8 @@ claude mcp list
 - `line: "S50"` from Bratislava hl.st. to Trnava → only S50 trains; `line: "S99"` → `no_match_line`.
 - `find_connection_with_transfer` between cities with no direct train — verify 5 min ≤ wait ≤ 180 min.
 - `plan_trip` between cities with both kinds of journey (Kúty → Trnava) → direct trains and changes interleaved by time, no change that a direct train beats.
+- `sort_by: "latest_departure"` from Žilina to Bratislava hl.st. → the night train at `27:10` first, then `21:28`; with `arrive_by: "17:00"` the first journey is the last one that arrives by then.
+- `plan_trip` from Bratislava hl.st. to Zvolen osob.st. on a weekday → no journey that leaves at 22:50 and arrives at 10:30 the next day by way of Košice.
 - A busy pair (`from: "Bratislava"`, `to: "Trnava"`) → `found` well above 20 and `nextOffset: 20`; the same call with `offset: 20` continues the list, and the last answer has `nextOffset: null`.
 - `next_departures_from` at Bratislava hl.st. late on a weekday evening → still lists trains, with `found` counting those left today.
 - Weekend / past date → `serviceRunsOn` filters correctly.

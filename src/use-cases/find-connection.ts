@@ -28,7 +28,10 @@ import {
 export type SortBy =
   | "earliest_departure"
   | "earliest_arrival"
-  | "shortest_trip";
+  | "shortest_trip"
+  // From the last train of the day backwards: the answer to "how late can
+  // I leave?", and with arriveBy to "when must I leave to be there in time?".
+  | "latest_departure";
 
 export type FindConnectionInput = Readonly<{
   from: string;
@@ -349,6 +352,13 @@ function sortConnections(connections: Connection[], sortBy: SortBy): void {
         (a, b) =>
           a.durationMinutes - b.durationMinutes ||
           a.departureTime.localeCompare(b.departureTime),
+      );
+      return;
+    case "latest_departure":
+      connections.sort(
+        (a, b) =>
+          b.departureTime.localeCompare(a.departureTime) ||
+          a.durationMinutes - b.durationMinutes,
       );
       return;
   }
