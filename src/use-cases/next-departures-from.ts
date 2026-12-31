@@ -1,13 +1,28 @@
 import type { GtfsIndex } from "../entities/gtfs-index.js";
-import { getTimetable, type GetTimetableResult } from "./get-timetable.js";
+import { WHOLE_LIST } from "./page-of-list.js";
+import {
+  getTimetable,
+  type Departure,
+  type GetTimetableResult,
+} from "./get-timetable.js";
 
 export type NextDeparturesInput = Readonly<{
   station: string;
   limit: number;
+  // The moment "next" is counted from.
+  now: Date;
 }>;
 
 export type NextDeparturesResult =
-  | (Extract<GetTimetableResult, { status: "ok" }> & Readonly<{ now: string }>)
+  | Readonly<{
+      status: "ok";
+      station: string;
+      date: string;
+      now: string;
+      // How many trains are still to leave today, in this answer or not.
+      found: number;
+      departures: ReadonlyArray<Departure>;
+    }>
   | Exclude<GetTimetableResult, { status: "ok" }>;
 
 // Convenience wrapper: "now" = current wall-clock in Europe/Bratislava, date
@@ -18,17 +33,16 @@ export function nextDeparturesFrom(
   gtfs: GtfsIndex,
   input: NextDeparturesInput,
 ): NextDeparturesResult {
-  const now = new Date();
-  const baDate = formatBaDate(now);
-  const baTime = formatBaTime(now);
+  const baDate = formatBaDate(input.now);
+  const baTime = formatBaTime(input.now);
 
-  // Ask for a generous window, then filter + slice client-side. 200 covers
-  // even the busiest Bratislava day with headroom; get_timetable already
-  // caps at 200 per its own schema.
+  // The whole day is read and cut here: the busiest stations have more
+  // departures a day than any fixed number of rows, and the evening ones
+  // come last.
   const full = getTimetable(gtfs, {
     station: input.station,
     date: baDate,
-    limit: 200,
+    ...WHOLE_LIST,
     operator: null,
     trainTypes: null,
     wheelchairOnly: false,
@@ -39,8 +53,11 @@ export function nextDeparturesFrom(
 
   const upcoming = full.departures.filter(d => d.departureTime >= baTime);
   return {
-    ...full,
+    status: "ok",
+    station: full.station,
+    date: full.date,
     now: baTime,
+    found: upcoming.length,
     departures: upcoming.slice(0, input.limit),
   };
 }

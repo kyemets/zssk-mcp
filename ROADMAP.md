@@ -107,6 +107,17 @@ short with a dot stands for the longer word typed in its place. On the
 2026/27 feed all 135 names with a cut word are found when written out in
 full, in every tool. Covered offline by `scripts/station-names.test.ts`.
 
+### Next departures at the busiest stations
+
+`next_departures_from` read the first 200 departures of the day and looked
+for the next ones among them. Two stations have more than that on a
+weekday of the 2026/27 timetable, so in the evening the tool returned
+nothing while trains were still running: at Bratislava-Vinohrady after
+19:39 (36 trains hidden), at Bratislava hl.st. after 21:36 (16 hidden). It
+now reads the whole day. The reachability map had the same kind of cut: it
+drew the first 200 stations of what could be 600 or more. It now draws all
+of them. Covered offline by `scripts/paging.test.ts`.
+
 ---
 
 ## ✅ Added after v8
@@ -141,6 +152,19 @@ offered once; the answer lists the stations the name covered and each leg
 names the one used. Station matching now prefers whole words, so `Zvolen`
 no longer drags in `Zvolenská Slatina`. Covered offline by
 `scripts/places.test.ts`.
+
+### Lists that go on past one answer
+
+Answers were cut without a word: 20 journeys, 20 departures, 50 stations
+nearby, 200 reachable stations. On a weekday nearly a third of the
+`plan_trip` answers between the 40 busiest stations had more than 20
+journeys, with the 20 shown ending in mid-afternoon. Every answer with a
+list now says how many results fit the question (`found`) and where the
+list goes on (`nextOffset`, `null` at its end), and seven tools take
+`offset` to return the results that follow. Continuing by number rather
+than by a later `departure_after` works for every sort order and for
+departures the feed writes as `24:10`. Covered offline by
+`scripts/paging.test.ts`.
 
 ---
 

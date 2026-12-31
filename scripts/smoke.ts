@@ -87,6 +87,7 @@ function fc(
     wheelchairOnly: false,
     sortBy: "earliest_departure" as SortBy,
     line: null,
+    offset: 0,
     limit: 20,
     ...overrides,
   };
@@ -450,6 +451,7 @@ async function main(): Promise<void> {
   const wheelchairSet = getTimetable(gtfs, {
     station: "Bratislava hl.st.",
     date: weekday,
+    offset: 0,
     limit: 50,
     operator: null,
     trainTypes: null,
@@ -481,6 +483,7 @@ async function main(): Promise<void> {
   const dateOoRTT = getTimetable(gtfs, {
     station: "Žilina",
     date: farFuture,
+    offset: 0,
     limit: 5,
     operator: null,
     trainTypes: null,
@@ -507,6 +510,7 @@ async function main(): Promise<void> {
     via: null,
     wheelchairOnly: false,
     sortBy: "earliest_arrival" as SortBy,
+    offset: 0,
     limit: 20,
   };
   const transfers = findConnectionWithTransfer(gtfs, toPresov);
@@ -684,7 +688,10 @@ async function main(): Promise<void> {
 
   // === v0.5: search_stations ===
   console.log(`\n=== search_stations  ("Bratislava", limit 10) ===`);
-  const stationHits = searchStations("Bratislava", gtfs.stopsById, 10);
+  const stationHits = searchStations("Bratislava", gtfs.stopsById, {
+    offset: 0,
+    limit: 10,
+  });
   assert(
     stationHits.matches.length > 1,
     `expected multiple Bratislava-named stations, got ${stationHits.matches.length}`,
@@ -708,7 +715,10 @@ async function main(): Promise<void> {
   );
 
   // Diacritic-insensitive.
-  const zilinaHits = searchStations("Zilina", gtfs.stopsById, 5);
+  const zilinaHits = searchStations("Zilina", gtfs.stopsById, {
+    offset: 0,
+    limit: 5,
+  });
   assert(zilinaHits.matches.length > 0, `diacritic-free 'Zilina' should match`);
 
   // === station names typed another way than the feed writes them ===
@@ -797,6 +807,7 @@ async function main(): Promise<void> {
     lat: BA_HL_ST_LAT,
     lon: BA_HL_ST_LON,
     radiusKm: 5,
+    offset: 0,
   });
   assert(
     nearby.status === "ok",
@@ -897,7 +908,11 @@ async function main(): Promise<void> {
 
   // === v0.7: next_departures_from ===
   console.log(`\n=== next_departures_from (Žilina, now) ===`);
-  const upcoming = nextDeparturesFrom(gtfs, { station: "Žilina", limit: 5 });
+  const upcoming = nextDeparturesFrom(gtfs, {
+    station: "Žilina",
+    limit: 5,
+    now: new Date(),
+  });
   if (upcoming.status === "ok") {
     assert(upcoming.departures.length >= 1, `next_departures_from returned nothing`);
     assert(typeof upcoming.now === "string" && /^\d{2}:\d{2}$/.test(upcoming.now), `now not HH:MM`);
@@ -957,6 +972,8 @@ async function main(): Promise<void> {
     departureAfter: "06:00",
     withinMinutes: 90,
     maxTransfers: 0,
+    offset: 0,
+    limit: 200,
   });
   assert(reachDirect.status === "ok", `reach status: ${reachDirect.status}`);
   assert(reachDirect.stations.length > 5, `expected ≥5 reachable in 90 min, got ${reachDirect.stations.length}`);
@@ -979,6 +996,8 @@ async function main(): Promise<void> {
     departureAfter: "06:00",
     withinMinutes: 180,
     maxTransfers: 1,
+    offset: 0,
+    limit: 200,
   });
   assert(reachWithTransfer.status === "ok", `reach+1 status: ${reachWithTransfer.status}`);
   assert(
@@ -1032,6 +1051,219 @@ async function main(): Promise<void> {
   writeFileSync("/tmp/zssk-trip-map.svg", tripMap.svg);
   writeFileSync("/tmp/zssk-reach-map.svg", reachMap.svg);
   console.log(`  wrote /tmp/zssk-trip-map.svg and /tmp/zssk-reach-map.svg`);
+
+  // === lists that go on past one answer ===
+  console.log(`\n=== lists that go on past one answer (${weekday}) ===`);
+  // Whatever the feed holds, a list read answer by answer, the way a client
+  // follows nextOffset, is the list asked for whole: nothing lost and
+  // nothing twice.
+  const readToEnd = <T>(
+    what: string,
+    ask: (offset: number) => Readonly<{
+      found: number;
+      nextOffset: number | null;
+      entries: ReadonlyArray<T>;
+    }>,
+  ): T[] => {
+    const read: T[] = [];
+    let answers = 0;
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const answer = ask(offset);
+      answers += 1;
+      read.push(...answer.entries);
+      assert(
+        answer.nextOffset === null
+          ? read.length === answer.found
+          : answer.entries.length > 0 && answer.nextOffset === read.length,
+        `${what}: after ${read.length} of ${answer.found} the list goes on at ${answer.nextOffset}`,
+      );
+      offset = answer.nextOffset;
+    }
+    console.log(`${what}: ${read.length} in ${answers} answer(s)`);
+    return read;
+  };
+  const sameList = (read: unknown, whole: unknown) =>
+    JSON.stringify(read) === JSON.stringify(whole);
+  const WHOLE = { offset: 0, limit: Number.POSITIVE_INFINITY };
+
+  const bratislavaToTrnava = {
+    from: "Bratislava",
+    to: "Trnava",
+    date: weekday,
+    departureAfter: "00:00",
+    arriveBy: null,
+    operator: null,
+    trainTypes: null,
+    via: null,
+    wheelchairOnly: false,
+    sortBy: "earliest_departure" as SortBy,
+  };
+  const wholePlan = planTrip(gtfs, { ...bratislavaToTrnava, ...WHOLE });
+  assert(wholePlan.status === "ok", `whole plan status: ${wholePlan.status}`);
+  assert(
+    wholePlan.found === wholePlan.journeys.length &&
+      wholePlan.nextOffset === null,
+    `a plan asked for whole says ${wholePlan.found} found, next ${wholePlan.nextOffset}, and holds ${wholePlan.journeys.length}`,
+  );
+  const planRead = readToEnd("plan_trip Bratislava → Trnava", (offset) => {
+    const answer = planTrip(gtfs, { ...bratislavaToTrnava, offset, limit: 20 });
+    assert(answer.status === "ok", `plan answer status: ${answer.status}`);
+    return { ...answer, entries: answer.journeys };
+  });
+  assert(
+    sameList(planRead, wholePlan.journeys),
+    `plan_trip read in answers of 20 is not the whole list`,
+  );
+
+  const wholeDirect = findConnection(gtfs, {
+    ...bratislavaToTrnava,
+    ...WHOLE,
+    line: null,
+  });
+  assert(wholeDirect.status === "ok", `whole direct: ${wholeDirect.status}`);
+  const directRead = readToEnd("find_connection", (offset) => {
+    const answer = findConnection(gtfs, {
+      ...bratislavaToTrnava,
+      line: null,
+      offset,
+      limit: 20,
+    });
+    assert(answer.status === "ok", `direct answer status: ${answer.status}`);
+    return { ...answer, entries: answer.connections };
+  });
+  assert(
+    sameList(directRead, wholeDirect.connections),
+    `find_connection read in answers of 20 is not the whole list`,
+  );
+
+  const wholeChanges = findConnectionWithTransfer(gtfs, {
+    ...bratislavaToTrnava,
+    ...WHOLE,
+  });
+  assert(wholeChanges.status === "ok", `whole changes: ${wholeChanges.status}`);
+  const changesRead = readToEnd("find_connection_with_transfer", (offset) => {
+    const answer = findConnectionWithTransfer(gtfs, {
+      ...bratislavaToTrnava,
+      offset,
+      limit: 20,
+    });
+    assert(answer.status === "ok", `changes answer status: ${answer.status}`);
+    return { ...answer, entries: answer.itineraries };
+  });
+  assert(
+    sameList(changesRead, wholeChanges.itineraries),
+    `find_connection_with_transfer read in answers of 20 is not the whole list`,
+  );
+
+  // The station with the most calls in the feed has the longest timetable.
+  const busiest = Array.from(gtfs.stopsById.values()).reduce((most, station) =>
+    (gtfs.stopTimesByStop.get(station.stopId)?.length ?? 0) >
+    (gtfs.stopTimesByStop.get(most.stopId)?.length ?? 0)
+      ? station
+      : most,
+  );
+  const anyTrain = {
+    station: busiest.stopName,
+    date: weekday,
+    operator: null,
+    trainTypes: null,
+    wheelchairOnly: false,
+    line: null,
+  };
+  const wholeDay = getTimetable(gtfs, { ...anyTrain, ...WHOLE });
+  assert(wholeDay.status === "ok", `whole day status: ${wholeDay.status}`);
+  const dayRead = readToEnd(`get_timetable ${busiest.stopName}`, (offset) => {
+    const answer = getTimetable(gtfs, { ...anyTrain, offset, limit: 20 });
+    assert(answer.status === "ok", `timetable answer: ${answer.status}`);
+    return { ...answer, entries: answer.departures };
+  });
+  assert(
+    sameList(dayRead, wholeDay.departures),
+    `get_timetable read in answers of 20 is not the whole day`,
+  );
+
+  // Evening in Bratislava on that day, summer time or not: the next
+  // departures are the rest of the day's timetable, however long the day.
+  const evening = nextDeparturesFrom(gtfs, {
+    station: busiest.stopName,
+    limit: 50,
+    now: new Date(`${weekday}T19:00:00Z`),
+  });
+  assert(evening.status === "ok", `evening departures: ${evening.status}`);
+  const restOfDay = wholeDay.departures.filter(
+    (departure) => departure.departureTime >= evening.now,
+  );
+  assert(
+    evening.found === restOfDay.length &&
+      sameList(evening.departures, restOfDay.slice(0, 50)),
+    `next departures from ${evening.now}: ${evening.found} found, the timetable has ${restOfDay.length}`,
+  );
+  console.log(
+    `next_departures_from ${busiest.stopName} at ${evening.now}: ${evening.found} still to leave`,
+  );
+
+  const wholeSearch = searchStations("st", gtfs.stopsById, WHOLE);
+  const searchRead = readToEnd(`search_stations "st"`, (offset) => {
+    const answer = searchStations("st", gtfs.stopsById, { offset, limit: 20 });
+    return { ...answer, entries: answer.matches };
+  });
+  assert(
+    sameList(searchRead, wholeSearch.matches),
+    `search_stations read in answers of 20 is not the whole list`,
+  );
+
+  const nearRead = readToEnd("find_stations_nearby within 100 km", (offset) => {
+    const answer = findStationsNearby(gtfs, {
+      lat: BA_HL_ST_LAT,
+      lon: BA_HL_ST_LON,
+      radiusKm: 100,
+      offset,
+    });
+    assert(answer.status === "ok", `nearby answer status: ${answer.status}`);
+    return { ...answer, entries: answer.stations };
+  });
+  assert(
+    new Set(nearRead.map((station) => station.stopId)).size === nearRead.length,
+    `find_stations_nearby offers a station twice across its answers`,
+  );
+  for (const [index, station] of nearRead.entries()) {
+    const before = nearRead[index - 1];
+    assert(
+      before === undefined || before.distanceKm <= station.distanceKm,
+      `find_stations_nearby is out of order at ${station.stopName}`,
+    );
+  }
+
+  const farReach = {
+    from: busiest.stopName,
+    date: weekday,
+    departureAfter: "06:00",
+    withinMinutes: 480,
+    maxTransfers: 1 as const,
+  };
+  const wholeReach = findReachableStations(gtfs, { ...farReach, ...WHOLE });
+  assert(wholeReach.status === "ok", `whole reach status: ${wholeReach.status}`);
+  const reachRead = readToEnd("find_reachable_stations", (offset) => {
+    const answer = findReachableStations(gtfs, {
+      ...farReach,
+      offset,
+      limit: 200,
+    });
+    assert(answer.status === "ok", `reach answer status: ${answer.status}`);
+    return { ...answer, entries: answer.stations };
+  });
+  assert(
+    sameList(reachRead, wholeReach.stations),
+    `find_reachable_stations read in answers of 200 is not the whole list`,
+  );
+  const farReachMap = renderReachableMap(gtfs, farReach);
+  assert(farReachMap.status === "ok", `far map status: ${farReachMap.status}`);
+  assert(
+    farReachMap.summary.reachable === wholeReach.found,
+    `the map draws ${farReachMap.summary.reachable} of ${wholeReach.found} reachable stations`,
+  );
+  console.log(`render_reachable_map: all ${wholeReach.found} stations drawn`);
 
   // === operator error path ===
   const bogus = findConnection(

@@ -216,11 +216,13 @@ const ANY_TRAIN = {
   wheelchairOnly: false,
   sortBy: "earliest_departure",
   line: null,
+  offset: 0,
   limit: 20,
 } as const;
 
 const WHOLE_DAY = {
   date: DAY,
+  offset: 0,
   limit: 50,
   operator: null,
   trainTypes: null,

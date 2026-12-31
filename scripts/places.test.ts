@@ -181,6 +181,7 @@ const ANY_TRAIN = {
   via: null,
   wheelchairOnly: false,
   sortBy: "earliest_departure" as const,
+  offset: 0,
   limit: 20,
 };
 

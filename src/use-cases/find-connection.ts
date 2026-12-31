@@ -1,5 +1,6 @@
 import type { GtfsIndex } from "../entities/gtfs-index.js";
 import type { Station } from "../entities/station.js";
+import { pageOfList } from "./page-of-list.js";
 import { resolvePlace } from "./resolve-place.js";
 import { resolveStation } from "./resolve-station.js";
 import { resolveAgencies } from "./resolve-agency.js";
@@ -41,6 +42,8 @@ export type FindConnectionInput = Readonly<{
   wheelchairOnly: boolean;
   sortBy: SortBy;
   line: string | null;
+  // Which part of the list the answer holds (see Page).
+  offset: number;
   limit: number;
 }>;
 
@@ -85,6 +88,8 @@ export type FindConnectionResult =
       toStations: ReadonlyArray<string>;
       via: string | null;
       sortBy: SortBy;
+      found: number;
+      nextOffset: number | null;
       connections: ReadonlyArray<Connection>;
     }>
   | Readonly<{
@@ -309,6 +314,7 @@ export function findConnection(
   }
 
   sortConnections(connections, input.sortBy);
+  const page = pageOfList(connections, input);
   return {
     status: "ok",
     date: input.date,
@@ -318,7 +324,9 @@ export function findConnection(
     toStations: toStations.map((station) => station.stopName),
     via: viaStopName,
     sortBy: input.sortBy,
-    connections: connections.slice(0, input.limit),
+    found: page.found,
+    nextOffset: page.nextOffset,
+    connections: page.entries,
   };
 }
 

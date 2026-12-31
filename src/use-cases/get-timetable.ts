@@ -1,4 +1,5 @@
 import type { GtfsIndex } from "../entities/gtfs-index.js";
+import { pageOfList } from "./page-of-list.js";
 import { resolveStation } from "./resolve-station.js";
 import { resolveAgencies } from "./resolve-agency.js";
 import {
@@ -19,6 +20,8 @@ import {
 export type GetTimetableInput = Readonly<{
   station: string;
   date: string;
+  // Which part of the list the answer holds (see Page).
+  offset: number;
   limit: number;
   operator: string | null;
   trainTypes: ReadonlyArray<string> | null;
@@ -50,6 +53,8 @@ export type GetTimetableResult =
       status: "ok";
       station: string;
       date: string;
+      found: number;
+      nextOffset: number | null;
       departures: ReadonlyArray<Departure>;
     }>
   | Readonly<{
@@ -192,11 +197,14 @@ export function getTimetable(
   }
 
   departures.sort((a, b) => a.departureTime.localeCompare(b.departureTime));
+  const page = pageOfList(departures, input);
   return {
     status: "ok",
     station: match.station.stopName,
     date: input.date,
-    departures: departures.slice(0, input.limit),
+    found: page.found,
+    nextOffset: page.nextOffset,
+    departures: page.entries,
   };
 }
 

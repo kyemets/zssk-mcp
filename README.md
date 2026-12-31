@@ -111,6 +111,7 @@ src/
     train-lines.ts                 (line numbers a train carries on a stretch)
     list-lines.ts                  (lines of the regional transport systems)
     plan-trip.ts                   (direct trains and journeys with a change in one answer)
+    page-of-list.ts                (the part of a list one answer holds, and what it says about the rest)
   adapters/         external-world concerns
     gtfs-loader.ts  (download + cache + parse)
     mcp-server.ts   (MCP SDK wiring)
@@ -124,6 +125,7 @@ scripts/
   plan-trip.test.ts       offline checks for journeys with a change and the single search (hand-built feeds)
   places.test.ts          offline checks for searching by the name of a town (hand-built feeds)
   station-names.test.ts   offline checks for how a typed name is matched against the feed's spelling
+  paging.test.ts          offline checks that every list says how long it is and can be read to its end
 .cache/             ignored by git — GTFS zip and extracted files
 ```
 
@@ -389,7 +391,7 @@ carries these in `trip_lines.txt`, ŽSR's own addition to GTFS.
 <br>
 
 `plan_trip` answers "how do I get from A to B" in one call: direct trains
-and journeys with one change, in one list, at most 20 of them.
+and journeys with one change, in one list, 20 to an answer.
 
 - **Every direct train is listed**, even a slow one that changing trains
   would overtake.
@@ -412,6 +414,46 @@ is eleven journeys spread from 04:50 to 18:50.
 The older tools stay for narrower questions: `find_connection` for direct
 trains only or a line filter, `find_connection_with_transfer` for journeys
 with a change only.
+
+</details>
+
+<details>
+<summary><strong>Lists that go on past one answer</strong></summary>
+<br>
+
+An answer holds only part of a long list, and says so. Every answer with a
+list carries two fields:
+
+- **`found`** is how many results fit the question, in this answer or not.
+- **`nextOffset`** is `null` when the list ends in this answer. Otherwise
+  the same call with `offset` set to it returns the results that follow.
+
+```jsonc
+// plan_trip from Bratislava to Trnava on a weekday
+{ "status": "ok", "found": 84, "nextOffset": 20, "journeys": [ /* 20 */ ] }
+// the same call with offset: 20
+{ "status": "ok", "found": 84, "nextOffset": 40, "journeys": [ /* 20 */ ] }
+```
+
+| Tool | One answer holds |
+| --- | --- |
+| `plan_trip`, `find_connection`, `find_connection_with_transfer` | 20 journeys |
+| `get_timetable` | `limit` departures (default 20, up to 200) |
+| `search_stations` | `limit` stations (default 20, up to 100) |
+| `find_stations_nearby` | 50 stations |
+| `find_reachable_stations` | 200 stations |
+
+`offset` works with any `sort_by`: the answers put together are the whole
+list in the order asked for, each result once.
+
+`next_departures_from` has no `offset`, because "now" moves between two
+calls. Its `found` is the number of trains still to leave today;
+`get_timetable` lists the whole day. `render_reachable_map` draws every
+station it finds.
+
+Why it matters: on a weekday of the 2026/27 timetable nearly a third of the
+`plan_trip` answers between the 40 busiest stations hold more than 20
+journeys, and 522 of the 907 stations have more than 20 departures a day.
 
 </details>
 
@@ -606,6 +648,8 @@ claude mcp list
 - `line: "S50"` from Bratislava hl.st. to Trnava → only S50 trains; `line: "S99"` → `no_match_line`.
 - `find_connection_with_transfer` between cities with no direct train — verify 5 min ≤ wait ≤ 180 min.
 - `plan_trip` between cities with both kinds of journey (Kúty → Trnava) → direct trains and changes interleaved by time, no change that a direct train beats.
+- A busy pair (`from: "Bratislava"`, `to: "Trnava"`) → `found` well above 20 and `nextOffset: 20`; the same call with `offset: 20` continues the list, and the last answer has `nextOffset: null`.
+- `next_departures_from` at Bratislava hl.st. late on a weekday evening → still lists trains, with `found` counting those left today.
 - Weekend / past date → `serviceRunsOn` filters correctly.
 - `ZSSK_GTFS_REFRESH=1 npm run dev` → forces a zip re-download.
 - Terminus stops don't leak into `get_timetable` as phantom departures.

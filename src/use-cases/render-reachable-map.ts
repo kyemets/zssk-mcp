@@ -1,9 +1,15 @@
 import type { GtfsIndex } from "../entities/gtfs-index.js";
 import { findReachableStations, type FindReachableInput } from "./find-reachable-stations.js";
+import { WHOLE_LIST } from "./page-of-list.js";
 import { resolveStation } from "./resolve-station.js";
 import { makeProjector, svgEscape, type LatLon } from "./svg-projection.js";
 
-export type RenderReachableMapInput = Readonly<FindReachableInput>;
+// The question find_reachable_stations takes, without the part about how
+// much of the list one answer holds: a map has room for all of it.
+export type RenderReachableMapInput = Omit<
+  FindReachableInput,
+  "offset" | "limit"
+>;
 
 export type RenderReachableMapResult =
   | Readonly<{
@@ -38,7 +44,7 @@ export function renderReachableMap(
   gtfs: GtfsIndex,
   input: RenderReachableMapInput,
 ): RenderReachableMapResult {
-  const reach = findReachableStations(gtfs, input);
+  const reach = findReachableStations(gtfs, { ...input, ...WHOLE_LIST });
   if (reach.status !== "ok") return reach;
 
   const originStation = resolveStation(input.from, gtfs.stopsById);
