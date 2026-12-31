@@ -1,6 +1,8 @@
 // Smoke test: runs every tool against the live feed. Exits non-zero on any
 // assertion failure so it can gate a prod deploy without a test framework.
 import { loadGtfs } from "../src/adapters/gtfs-loader.js";
+import type { GtfsIndex } from "../src/entities/gtfs-index.js";
+import { toGtfsDate } from "../src/use-cases/service-calendar.js";
 import {
   findConnection,
   type SortBy,
@@ -38,14 +40,61 @@ const TREZKA_NAME = "Trenčianska elektrická železnica, n.o.";
 const BA_HL_ST_LAT = 48.1598;
 const BA_HL_ST_LON = 17.1064;
 
-function nextWeekdayIso(): string {
-  const d = new Date();
-  while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() + 1);
-  return d.toISOString().slice(0, 10);
-}
+// The moment the checks are run as of. SMOKE_DATE moves it, so that a public
+// holiday or the feed's last day can be tried without waiting for one: a
+// date, or a date and time such as 2026-12-31T23:00+01:00.
+const NOW = new Date(process.env.SMOKE_DATE ?? Date.now());
+assert(
+  !Number.isNaN(NOW.getTime()),
+  `SMOKE_DATE is not a date: ${process.env.SMOKE_DATE}`,
+);
 
 function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return NOW.toISOString().slice(0, 10);
+}
+
+// A whole number of days on from an ISO date, or back.
+function shiftDay(isoDate: string, days: number): string {
+  return new Date(Date.parse(`${isoDate}T00:00:00Z`) + days * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+}
+
+// The weekday the checks are run for: the first one, from the given day on,
+// on which the train they are built around runs. Which days those are is
+// the feed's to say, not the calendar's: Ex 603 is not in the 2026/27
+// timetable on 25 December or 1 January. Where the feed ends before such a
+// day comes, as on its last Saturday, the last one before is taken.
+function weekdayItRunsOn(
+  gtfs: GtfsIndex,
+  input: Readonly<{ trainNumber: string; from: string }>,
+): string {
+  const itRunsOn = (date: string): boolean => {
+    const dayOfWeek = new Date(`${date}T00:00:00Z`).getUTCDay();
+    if (dayOfWeek === 0 || dayOfWeek === 6) return false;
+    const found = findTripByNumber(gtfs, {
+      trainNumber: input.trainNumber,
+      date,
+      wheelchairOnly: false,
+    });
+    return found.status === "ok";
+  };
+
+  for (
+    let date = input.from;
+    toGtfsDate(date) <= gtfs.feedEndDate;
+    date = shiftDay(date, 1)
+  ) {
+    if (itRunsOn(date)) return date;
+  }
+  for (
+    let date = shiftDay(input.from, -1);
+    toGtfsDate(date) >= gtfs.feedStartDate;
+    date = shiftDay(date, -1)
+  ) {
+    if (itRunsOn(date)) return date;
+  }
+  assert(false, `${input.trainNumber} runs on no weekday of the feed`);
 }
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -186,10 +235,14 @@ async function main(): Promise<void> {
     stopTimes,
     services: gtfs.servicesById.size,
     coldStartMs: coldMs,
-    feedWarning: getFeedWarning(gtfs),
+    feedWarning: getFeedWarning(gtfs, NOW),
   });
 
-  const weekday = nextWeekdayIso();
+  // Ex 603 is the train the trip checks further down are about.
+  const weekday = weekdayItRunsOn(gtfs, {
+    trainNumber: "Ex 603",
+    from: todayIso(),
+  });
 
   // === find_connection ===
   console.log(`\n=== find_connection  (Bratislava → Košice, ${weekday}) ===`);
@@ -911,16 +964,34 @@ async function main(): Promise<void> {
   const upcoming = nextDeparturesFrom(gtfs, {
     station: "Žilina",
     limit: 5,
-    now: new Date(),
+    now: NOW,
   });
   if (upcoming.status === "ok") {
-    assert(upcoming.departures.length >= 1, `next_departures_from returned nothing`);
     assert(typeof upcoming.now === "string" && /^\d{2}:\d{2}$/.test(upcoming.now), `now not HH:MM`);
+    // How many trains are still to leave is the timetable's to say: late on
+    // 24 and 31 December none is, the last one leaves Žilina at 22:47.
+    const zilinaToday = getTimetable(gtfs, {
+      station: "Žilina",
+      date: upcoming.date,
+      offset: 0,
+      limit: Number.POSITIVE_INFINITY,
+      operator: null,
+      trainTypes: null,
+      wheelchairOnly: false,
+      line: null,
+    });
+    assert(zilinaToday.status === "ok", `today's timetable: ${zilinaToday.status}`);
+    const stillToLeave = zilinaToday.departures.filter(d => d.departureTime >= upcoming.now).length;
+    assert(
+      upcoming.found === stillToLeave && upcoming.departures.length === Math.min(5, stillToLeave),
+      `next_departures_from returned ${upcoming.departures.length} of ${upcoming.found}, the timetable has ${stillToLeave} still to leave`,
+    );
     // All returned departures must be ≥ "now".
     for (const dep of upcoming.departures) {
       assert(dep.departureTime >= upcoming.now, `next_departures leaked past departure: ${dep.departureTime} < ${upcoming.now}`);
     }
-    console.log(`now=${upcoming.now}, first=${upcoming.departures[0]?.trainNumber} @ ${upcoming.departures[0]?.departureTime}`);
+    const next = upcoming.departures[0];
+    console.log(`now=${upcoming.now}, ${stillToLeave} still to leave` + (next ? `, first=${next.trainNumber} @ ${next.departureTime}` : ""));
   } else if (upcoming.status === "date_out_of_range") {
     // Running the smoke on a date outside the feed window is a known edge
     // case — don't fail the whole script, just note it.
@@ -1299,9 +1370,7 @@ async function main(): Promise<void> {
   // No journey with a change is offered that a journey of the next morning
   // makes pointless: one that leaves no earlier and arrives no later.
   // Checked between the fifteen busiest stations, both ways.
-  const dayAfter = new Date(Date.parse(`${weekday}T00:00:00Z`) + 86_400_000)
-    .toISOString()
-    .slice(0, 10);
+  const dayAfter = shiftDay(weekday, 1);
   const minutesOf = (time: string) =>
     Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
   const busyStations = Array.from(gtfs.stopsById.values())

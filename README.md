@@ -611,6 +611,15 @@ small hand-built feed, so they don't depend on what the live timetable
 happens to contain, and for fetching the feed against a faked catalog and
 file host, so a bad answer from either can be tried out.
 
+The live checks are run for today, or for the next weekday on which the
+train they follow (`Ex 603`) runs; which days those are is read from the
+feed. `SMOKE_DATE` runs them as of another day, so a public holiday or the
+feed's last day can be tried without waiting for one:
+
+```bash
+SMOKE_DATE=2027-01-01 npx tsx scripts/smoke.ts
+```
+
 </details>
 
 <details>
