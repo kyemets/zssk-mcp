@@ -120,6 +120,9 @@ function assertAliasResolvesTo(
   );
 }
 
+// How long a change of trains takes when a question does not say.
+const USUAL_WAIT = { minTransferMinutes: 5, maxTransferMinutes: 180 };
+
 type FcInput = Parameters<typeof findConnection>[1];
 
 // Tiny builder to keep the dozen-ish findConnection() calls below readable —
@@ -563,6 +566,7 @@ async function main(): Promise<void> {
     via: null,
     wheelchairOnly: false,
     sortBy: "earliest_arrival" as SortBy,
+    ...USUAL_WAIT,
     offset: 0,
     limit: 20,
   };
@@ -1043,6 +1047,7 @@ async function main(): Promise<void> {
     departureAfter: "06:00",
     withinMinutes: 90,
     maxTransfers: 0,
+    minTransferMinutes: USUAL_WAIT.minTransferMinutes,
     offset: 0,
     limit: 200,
   });
@@ -1067,6 +1072,7 @@ async function main(): Promise<void> {
     departureAfter: "06:00",
     withinMinutes: 180,
     maxTransfers: 1,
+    minTransferMinutes: USUAL_WAIT.minTransferMinutes,
     offset: 0,
     limit: 200,
   });
@@ -1106,6 +1112,7 @@ async function main(): Promise<void> {
     departureAfter: "06:00",
     withinMinutes: 90,
     maxTransfers: 0,
+    minTransferMinutes: USUAL_WAIT.minTransferMinutes,
   });
   assert(reachMap.status === "ok", `render_reachable_map status: ${reachMap.status}`);
   assert(reachMap.svg.startsWith("<svg "), `reach svg not <svg>`);
@@ -1169,6 +1176,7 @@ async function main(): Promise<void> {
     via: null,
     wheelchairOnly: false,
     sortBy: "earliest_departure" as SortBy,
+    ...USUAL_WAIT,
   };
   const wholePlan = planTrip(gtfs, { ...bratislavaToTrnava, ...WHOLE });
   assert(wholePlan.status === "ok", `whole plan status: ${wholePlan.status}`);
@@ -1312,6 +1320,7 @@ async function main(): Promise<void> {
     departureAfter: "06:00",
     withinMinutes: 480,
     maxTransfers: 1 as const,
+    minTransferMinutes: USUAL_WAIT.minTransferMinutes,
   };
   const wholeReach = findReachableStations(gtfs, { ...farReach, ...WHOLE });
   assert(wholeReach.status === "ok", `whole reach status: ${wholeReach.status}`);
@@ -1652,6 +1661,157 @@ async function main(): Promise<void> {
   );
   console.log(
     `from ${busiest.stopName} after 20:00: ${eveningReach.stations.filter((station) => station.arrivalDateTime !== undefined).length} of ${eveningReach.found} stations are reached after midnight; from ${nightReach.from} from 24:00 on: ${nightReach.found}`,
+  );
+
+  // === time to change trains ===
+  console.log(`\n=== time to change trains (${weekday}) ===`);
+  // The day's questions between busy stations asked again with more time
+  // to change, with a short wait only, and with the widest window there
+  // is. What must hold is worked out here from the journeys' own clocks.
+  const waitOf = (journey: Journey) =>
+    journey.changes === 1
+      ? minutesOf(journey.legs[1].departureTime) -
+        minutesOf(journey.legs[0].arrivalTime)
+      : null;
+  const firstThere = (journeys: ReadonlyArray<Journey>) =>
+    Math.min(...journeys.map((journey) => minutesOf(journey.arrivalTime)));
+  const directTrains = (journeys: ReadonlyArray<Journey>) =>
+    journeys.filter((journey) => journey.changes === 0);
+  const MORE_TIME = { minTransferMinutes: 15, maxTransferMinutes: 180 };
+  const SHORT_WAIT = { minTransferMinutes: 5, maxTransferMinutes: 30 };
+  const ANY_WAIT = { minTransferMinutes: 0, maxTransferMinutes: 720 };
+  let tightChanges = 0;
+  let longWaits = 0;
+  let underFiveMinutes = 0;
+  let overThreeHours = 0;
+  let exactWaits = 0;
+  // Every fourth pair: all fifteen stations are still asked from.
+  const waitPlans = dayPlans.filter((_, index) => index % 4 === 0);
+  for (const { question, journeys: usual } of waitPlans) {
+    const pair = `${question.from} → ${question.to}`;
+    // What holds for any wait asked for: each change is as long as its two
+    // clocks say and as long as asked, and direct trains are the same list.
+    const journeysWith = (window: typeof USUAL_WAIT) => {
+      const asked = `${window.minTransferMinutes}–${window.maxTransferMinutes} minutes to change`;
+      const answer = planTrip(gtfs, { ...question, ...window });
+      assert(answer.status === "ok", `${pair} with ${asked}: ${answer.status}`);
+      for (const journey of answer.journeys) {
+        if (journey.changes === 0) continue;
+        const byTheClocks = waitOf(journey) ?? Number.NaN;
+        assert(
+          journey.transferWaitMinutes === byTheClocks &&
+            byTheClocks >= window.minTransferMinutes &&
+            byTheClocks <= window.maxTransferMinutes,
+          `${pair} ${journey.departureTime}: a change of ${journey.transferWaitMinutes} minutes (${byTheClocks} by the clocks), asked for ${asked}`,
+        );
+      }
+      assert(
+        sameList(directTrains(answer.journeys), directTrains(usual)),
+        `${pair}: direct trains differ with ${asked}`,
+      );
+      return answer.journeys;
+    };
+    assert(
+      sameList(journeysWith(USUAL_WAIT), usual),
+      `${pair}: asked again, the day's journeys are another list`,
+    );
+    const moreTime = journeysWith(MORE_TIME);
+    const shortWait = journeysWith(SHORT_WAIT);
+    const anyWait = journeysWith(ANY_WAIT);
+    // A narrower window never gets one there sooner, a wider never later.
+    assert(
+      firstThere(moreTime) >= firstThere(usual) &&
+        firstThere(shortWait) >= firstThere(usual) &&
+        firstThere(anyWait) <= firstThere(usual),
+      `${pair}: first there at minute ${firstThere(usual)}; with more time ${firstThere(moreTime)}, a short wait ${firstThere(shortWait)}, any wait ${firstThere(anyWait)}`,
+    );
+    tightChanges += usual.filter((journey) => (waitOf(journey) ?? 15) < 15).length;
+    longWaits += usual.filter((journey) => (waitOf(journey) ?? 0) > 30).length;
+    underFiveMinutes += anyWait.filter((journey) => (waitOf(journey) ?? 5) < 5).length;
+    overThreeHours += anyWait.filter((journey) => (waitOf(journey) ?? 0) > 180).length;
+
+    // The ends of the window count as inside it. Asked for exactly the
+    // wait of a change just offered, that change is offered again; asked
+    // for a minute less at most, or a minute more at least, it is gone
+    // (journeysWith sees to that).
+    const offered = usual.find((journey) => journey.changes === 1);
+    if (offered === undefined) continue;
+    const wait = offered.transferWaitMinutes;
+    const trainsOf = (journey: Journey) =>
+      journey.legs.map((leg) => `${leg.serviceDate} ${leg.tripId}`).join(" + ");
+    assert(
+      journeysWith({ minTransferMinutes: wait, maxTransferMinutes: wait }).some(
+        (journey) => trainsOf(journey) === trainsOf(offered),
+      ),
+      `${pair} ${offered.departureTime}: the change of ${wait} minutes is not offered when exactly ${wait} are asked for`,
+    );
+    if (wait > 0) {
+      journeysWith({ minTransferMinutes: 0, maxTransferMinutes: wait - 1 });
+    }
+    journeysWith({ minTransferMinutes: wait + 1, maxTransferMinutes: 720 });
+    exactWaits++;
+  }
+  // The timetable has changes for the two inputs to act on.
+  assert(
+    tightChanges > 0 && longWaits > 0 && underFiveMinutes > 0 && exactWaits > 0,
+    `between busy stations: ${tightChanges} changes under 15 minutes, ${longWaits} waits over 30, ${underFiveMinutes} changes under 5 once asked for, ${exactWaits} pairs with a change`,
+  );
+  console.log(
+    `${waitPlans.length} pairs of busy stations: ${tightChanges} changes under 15 minutes give way when more time is asked for, ${longWaits} waits over half an hour when less; asked for any wait, ${underFiveMinutes} changes under 5 minutes and ${overThreeHours} waits over 3 hours are offered; in ${exactWaits} pairs a change is offered again when exactly its wait is asked for`,
+  );
+
+  // Reachable stations: the more time a change takes, the fewer stations
+  // are reached, and none of them sooner.
+  const reachedWith = (minTransferMinutes: number) => {
+    const reach = findReachableStations(gtfs, {
+      ...farReach,
+      ...WHOLE,
+      minTransferMinutes,
+    });
+    assert(
+      reach.status === "ok",
+      `reach with ${minTransferMinutes} minutes to change: ${reach.status}`,
+    );
+    return new Map(
+      reach.stations.map((station) => [station.stopName, station.durationMinutes]),
+    );
+  };
+  const reachByMinimum = [0, 5, 15, 30].map((minimum) => ({
+    minimum,
+    stations: reachedWith(minimum),
+  }));
+  for (const [index, { minimum, stations }] of reachByMinimum.entries()) {
+    const looser = reachByMinimum[index - 1];
+    if (looser === undefined) continue;
+    for (const [station, minutes] of stations) {
+      const before = looser.stations.get(station);
+      assert(
+        before !== undefined && before <= minutes,
+        `${station} is reached in ${minutes} minutes with ${minimum} to change, in ${before} with ${looser.minimum}`,
+      );
+    }
+  }
+  const usualReach = reachByMinimum[1]?.stations ?? new Map<string, number>();
+  const slowReach = reachByMinimum[3]?.stations ?? new Map<string, number>();
+  assert(
+    sameList([...usualReach], wholeReach.stations.map((station) => [station.stopName, station.durationMinutes])),
+    `reach with the usual 5 minutes to change is not the list read before`,
+  );
+  const reachedLater = [...slowReach].filter(
+    ([station, minutes]) => minutes > (usualReach.get(station) ?? minutes),
+  ).length;
+  assert(
+    slowReach.size < usualReach.size || reachedLater > 0,
+    `half an hour to change reaches the same ${slowReach.size} stations as five minutes, as soon`,
+  );
+  const slowMap = renderReachableMap(gtfs, { ...farReach, minTransferMinutes: 30 });
+  assert(slowMap.status === "ok", `slow map status: ${slowMap.status}`);
+  assert(
+    slowMap.summary.reachable === slowReach.size,
+    `the map with half an hour to change draws ${slowMap.summary.reachable} of ${slowReach.size} stations`,
+  );
+  console.log(
+    `from ${busiest.stopName} in 8 hours: ${reachByMinimum.map(({ minimum, stations }) => `${stations.size} stations with ${minimum} minutes to change`).join(", ")}; ${reachedLater} of them later with 30 than with 5`,
   );
 
   // === operator error path ===

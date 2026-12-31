@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
 import type { GtfsIndex } from "../entities/gtfs-index.js";
@@ -41,6 +42,15 @@ const SORT_BY_VALUES = [
 // stations that can be reached; `offset` brings the next ones.
 const MAX_JOURNEYS = 20;
 const MAX_REACHABLE_STATIONS = 200;
+
+// How long a change of trains takes unless the question says otherwise:
+// time enough to cross a station, and a wait that is still one journey.
+const USUAL_MIN_TRANSFER_MINUTES = 5;
+const USUAL_MAX_TRANSFER_MINUTES = 180;
+// The longest wait a question may ask for. Onward trains are looked for up
+// to the service day after the date, which a wait of half a day stays
+// within as long as the first train is there before noon of that day.
+const LONGEST_TRANSFER_MINUTES = 720;
 
 // What every answer with a list says about the rest of the list.
 const MORE_NOTE =
@@ -92,6 +102,31 @@ const ARRIVE_BY_DESCRIPTION =
   "connections that arrive after this time." +
   PAST_MIDNIGHT_INPUT +
   " '25:00' asks to be there by one in the morning.";
+
+const TRANSFER_MINUTES_INPUT = z
+  .number()
+  .int()
+  .min(0)
+  .max(LONGEST_TRANSFER_MINUTES)
+  .optional();
+
+const MIN_TRANSFER_DESCRIPTION =
+  "Least time to change trains, in whole minutes from 0 to " +
+  `${LONGEST_TRANSFER_MINUTES}. Default ${USUAL_MIN_TRANSFER_MINUTES}. ` +
+  "Raise it for someone who needs longer to cross a station ('at least 15 " +
+  "minutes to change'): a tight change then gives way to a later onward " +
+  "train. Lower it to see every change the timetable shows; the feed does " +
+  "not say whether one that tight can be made.";
+
+const MAX_TRANSFER_DESCRIPTION =
+  "Longest wait between the two trains, in whole minutes from 0 to " +
+  `${LONGEST_TRANSFER_MINUTES}. Default ${USUAL_MAX_TRANSFER_MINUTES}. ` +
+  "Lower it for 'no more than half an hour between trains'; raise it when " +
+  "nothing is found, since a small station can have hours between its " +
+  "trains. A value below min_transfer_minutes is refused.";
+
+const MIN_TRANSFER_WITH_A_CHANGE_DESCRIPTION =
+  MIN_TRANSFER_DESCRIPTION + " Only matters with max_transfers=1.";
 
 const WHEELCHAIR_DESCRIPTION =
   "Optional accessibility filter. When true, only trips explicitly marked " +
@@ -190,8 +225,9 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "listed; a journey with a change is listed only when no other journey " +
         "leaves no earlier and arrives no later. Each journey has `changes` " +
         "(0 or 1), its total duration and one or two `legs`; with a change it " +
-        "also says where to change and how long the wait is (5 to 180 " +
-        "minutes). One answer holds 20 journeys." +
+        "also says where to change and how long the wait is: 5 to 180 " +
+        "minutes unless `min_transfer_minutes` and `max_transfer_minutes` " +
+        "say otherwise. One answer holds 20 journeys." +
         MORE_NOTE +
         PLACE_NOTE +
         LINES_NOTE +
@@ -229,11 +265,18 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           .enum(SORT_BY_VALUES)
           .optional()
           .describe(SORT_BY_DESCRIPTION),
+        min_transfer_minutes: TRANSFER_MINUTES_INPUT.describe(
+          MIN_TRANSFER_DESCRIPTION,
+        ),
+        max_transfer_minutes: TRANSFER_MINUTES_INPUT.describe(
+          MAX_TRANSFER_DESCRIPTION,
+        ),
         offset: OFFSET_INPUT,
       },
     },
-    async (args) =>
-      answer((gtfs) =>
+    async (args) => {
+      const wait = transferWait(args);
+      return answer((gtfs) =>
         planTrip(gtfs, {
           from: args.from,
           to: args.to,
@@ -245,10 +288,12 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           via: args.via ?? null,
           wheelchairOnly: args.wheelchair_only ?? false,
           sortBy: args.sort_by ?? "earliest_departure",
+          ...wait,
           offset: args.offset ?? 0,
           limit: MAX_JOURNEYS,
         }),
-      ),
+      );
+    },
   );
 
   server.registerTool(
@@ -337,13 +382,14 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
       title: "Find train connection with one transfer",
       description:
         "Find journeys with exactly one change between two Slovak stations or " +
-        "towns, waiting 5 to 180 minutes at the interchange. A train that " +
-        "reaches the destination by itself is never used as the first leg, and " +
-        "no change is made inside the town being left. Two trains that " +
-        "share several stations are offered once, changing where the wait is " +
-        "longest, and a journey is left out when another leaves no earlier and " +
-        "arrives no later. plan_trip gives these together with direct trains. " +
-        "One answer holds 20 journeys." +
+        "towns, waiting 5 to 180 minutes at the interchange unless " +
+        "`min_transfer_minutes` and `max_transfer_minutes` say otherwise. A " +
+        "train that reaches the destination by itself is never used as the " +
+        "first leg, and no change is made inside the town being left. Two " +
+        "trains that share several stations are offered once, changing where " +
+        "the wait is longest, and a journey is left out when another leaves " +
+        "no earlier and arrives no later. plan_trip gives these together " +
+        "with direct trains. One answer holds 20 journeys." +
         MORE_NOTE +
         PLACE_NOTE +
         LINES_NOTE +
@@ -378,11 +424,18 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           .enum(SORT_BY_VALUES)
           .optional()
           .describe(SORT_BY_DESCRIPTION),
+        min_transfer_minutes: TRANSFER_MINUTES_INPUT.describe(
+          MIN_TRANSFER_DESCRIPTION,
+        ),
+        max_transfer_minutes: TRANSFER_MINUTES_INPUT.describe(
+          MAX_TRANSFER_DESCRIPTION,
+        ),
         offset: OFFSET_INPUT,
       },
     },
-    async (args) =>
-      answer((gtfs) =>
+    async (args) => {
+      const wait = transferWait(args);
+      return answer((gtfs) =>
         findConnectionWithTransfer(gtfs, {
           from: args.from,
           to: args.to,
@@ -394,10 +447,12 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           via: args.via ?? null,
           wheelchairOnly: args.wheelchair_only ?? false,
           sortBy: args.sort_by ?? "earliest_departure",
+          ...wait,
           offset: args.offset ?? 0,
           limit: MAX_JOURNEYS,
         }),
-      ),
+      );
+    },
   );
 
   server.registerTool(
@@ -801,7 +856,8 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "Return every station reachable from `from` on `date` starting after " +
         "`departure_after`, with total travel time ≤ `within_minutes`. Direct-only " +
         "by default (`max_transfers=0`); set `max_transfers=1` to include one " +
-        "interchange (5-min minimum wait). Results sorted by shortest duration, " +
+        "interchange, with at least 5 minutes to change or the " +
+        "`min_transfer_minutes` asked for. Results sorted by shortest duration, " +
         "200 to an answer." +
         MORE_NOTE +
         DATE_TIME_NOTE,
@@ -812,6 +868,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         departure_after: z.string().regex(TIME_REGEX).optional().describe(DEPARTURE_AFTER_DESCRIPTION),
         within_minutes: z.number().int().min(10).max(480).optional().describe("Travel-time budget in minutes. Default 120, max 480 (8h)."),
         max_transfers: z.union([z.literal(0), z.literal(1)]).optional().describe("0 = direct only (default), 1 = allow one change."),
+        min_transfer_minutes: TRANSFER_MINUTES_INPUT.describe(MIN_TRANSFER_WITH_A_CHANGE_DESCRIPTION),
         offset: OFFSET_INPUT,
       },
     },
@@ -821,6 +878,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
       departureAfter: args.departure_after ?? "00:00",
       withinMinutes: args.within_minutes ?? 120,
       maxTransfers: args.max_transfers ?? 0,
+      minTransferMinutes: args.min_transfer_minutes ?? USUAL_MIN_TRANSFER_MINUTES,
       offset: args.offset ?? 0,
       limit: MAX_REACHABLE_STATIONS,
     })),
@@ -868,6 +926,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         departure_after: z.string().regex(TIME_REGEX).optional().describe(DEPARTURE_AFTER_DESCRIPTION),
         within_minutes: z.number().int().min(10).max(480).optional().describe("Travel-time budget in minutes. Default 120."),
         max_transfers: z.union([z.literal(0), z.literal(1)]).optional().describe("0 = direct only, 1 = allow one change."),
+        min_transfer_minutes: TRANSFER_MINUTES_INPUT.describe(MIN_TRANSFER_WITH_A_CHANGE_DESCRIPTION),
       },
     },
     async (args) => answerWithSvg((gtfs) => renderReachableMap(gtfs, {
@@ -876,6 +935,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
       departureAfter: args.departure_after ?? "00:00",
       withinMinutes: args.within_minutes ?? 120,
       maxTransfers: args.max_transfers ?? 0,
+      minTransferMinutes: args.min_transfer_minutes ?? USUAL_MIN_TRANSFER_MINUTES,
     })),
   );
 
@@ -920,6 +980,29 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
   );
 
   return server;
+}
+
+// The wait a question asks for at the change, with the usual one where it
+// names none. The two ends are held against each other here: the schema
+// sees one input at a time.
+function transferWait(
+  args: Readonly<{
+    min_transfer_minutes?: number | undefined;
+    max_transfer_minutes?: number | undefined;
+  }>,
+): Readonly<{ minTransferMinutes: number; maxTransferMinutes: number }> {
+  const minTransferMinutes =
+    args.min_transfer_minutes ?? USUAL_MIN_TRANSFER_MINUTES;
+  const maxTransferMinutes =
+    args.max_transfer_minutes ?? USUAL_MAX_TRANSFER_MINUTES;
+  if (minTransferMinutes > maxTransferMinutes) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      `min_transfer_minutes (${minTransferMinutes}) is more than ` +
+        `max_transfer_minutes (${maxTransferMinutes})`,
+    );
+  }
+  return { minTransferMinutes, maxTransferMinutes };
 }
 
 function respond(gtfs: GtfsIndex, result: object) {

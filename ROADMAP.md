@@ -213,6 +213,20 @@ sorted by them. `departure_after` and `arrive_by` take them as well, up
 to `47:59`, so "be there by one in the morning" is `arrive_by: "25:00"`.
 Covered offline by `scripts/after-midnight.test.ts`.
 
+### Time to change trains
+
+A change used to take 5 minutes at least and 180 at most, for everyone. On
+a weekday of the 2026/27 timetable 27% of the changes between the 40
+busiest stations are under ten minutes, and in 289 of the 877 pairs whose
+quickest journey has a change that change is one of them: fine for one
+traveller, too tight for another with luggage or a pram.
+`min_transfer_minutes` and `max_transfer_minutes` in `plan_trip` and
+`find_connection_with_transfer` now move either end, from 0 to 720
+minutes, and `min_transfer_minutes` does the same in
+`find_reachable_stations` and `render_reachable_map`. Without them every
+answer is what it was. A minimum above the maximum is refused. Covered
+offline by `scripts/transfer-wait.test.ts`.
+
 ---
 
 ## ✅ Done earlier

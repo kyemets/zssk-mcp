@@ -199,6 +199,8 @@ const ANY_TRAIN = {
   via: null,
   wheelchairOnly: false,
   sortBy: "earliest_departure",
+  minTransferMinutes: 5,
+  maxTransferMinutes: 180,
 } as const;
 const ALFA_TO_BETA = { ...ANY_TRAIN, from: "Alfa", to: "Beta" } as const;
 const GAMA_TO_DELTA = { ...ANY_TRAIN, from: "Gama", to: "Delta" } as const;
@@ -527,6 +529,7 @@ const FROM_KOREN = {
   departureAfter: "00:00",
   withinMinutes: 480,
   maxTransfers: 0,
+  minTransferMinutes: 5,
 } as const;
 
 test("reachable stations are counted beyond what one answer holds", () => {

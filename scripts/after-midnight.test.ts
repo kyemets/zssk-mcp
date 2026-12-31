@@ -156,6 +156,8 @@ const ALFA_TO_ZETA_ON_TUESDAY = {
   via: null,
   wheelchairOnly: false,
   sortBy: "earliest_departure",
+  minTransferMinutes: 5,
+  maxTransferMinutes: 180,
   offset: 0,
   limit: 20,
 } as const;
@@ -475,6 +477,7 @@ test("a station reached after midnight says which day and hour that is", () => {
     departureAfter: "22:00",
     withinMinutes: 240,
     maxTransfers: 0,
+    minTransferMinutes: 5,
     offset: 0,
     limit: 200,
   });

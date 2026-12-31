@@ -128,6 +128,7 @@ scripts/
   paging.test.ts          offline checks that every list says how long it is and can be read to its end
   last-train.test.ts      offline checks for the latest-first order and for journeys that run on into the next morning
   after-midnight.test.ts  offline checks for the day and hour next to a clock after midnight, booking links, and questions that name such a clock
+  transfer-wait.test.ts   offline checks for how long a change of trains may take when the question says so
 .cache/             ignored by git — GTFS zip and extracted files
 ```
 
@@ -141,7 +142,7 @@ scripts/
 | --- | --- | --- |
 | `plan_trip` | Direct trains and journeys with one change in one list — the place to start. | after v8 |
 | `find_connection` | **Direct** train connections between two stations on a given date. | v1 |
-| `find_connection_with_transfer` | Journeys with exactly one change (5 min ≤ wait ≤ 180 min). | v2 |
+| `find_connection_with_transfer` | Journeys with exactly one change (5 min ≤ wait ≤ 180 min unless the question asks otherwise). | v2 |
 | `get_timetable` | Departures from a station on a given date. | v1 |
 | `find_trip_by_number` | Full stop list for a train identified by human number (`Ex 603`, `R 681`). | v3 |
 | `find_stations_nearby` | Stations within a radius of a lat/lon, sorted by distance (haversine). | v3 |
@@ -471,6 +472,30 @@ follow go back towards the morning.
   the next morning), then the evening's last at `21:28`.
 - Two journeys that leave together: the one that arrives sooner first.
 
+**Time to change.** A change takes 5 minutes at least and the wait is 180
+minutes at most. Two optional arguments of `plan_trip` and
+`find_connection_with_transfer` move either end, in whole minutes from 0
+to 720:
+
+- **`min_transfer_minutes`** — the least time to change. With `15` a
+  tight change gives way to a later onward train: from Bratislava hl.st.
+  to Humenné after 07:00 the answer is `07:42–14:27` with 8 minutes at
+  Košice, and with fifteen minutes asked for `08:42–16:27` with 68. Below
+  5 every change the timetable shows is offered; whether one that tight
+  can be made the feed does not say.
+- **`max_transfer_minutes`** — the longest wait. `30` keeps only quick
+  changes; a value above 180 finds journeys between places with hours
+  between their trains, and takes longer to answer (about twice as long
+  at 720).
+- A minimum above the maximum is refused, and that includes
+  `max_transfer_minutes` below 5 given alone.
+- `transferWaitMinutes` in each journey says how long the wait is.
+
+`find_reachable_stations` and `render_reachable_map` take
+`min_transfer_minutes` as well, for `max_transfers: 1`, so "where can I get
+to" and "how do I get there" agree on what a change takes. They need no
+maximum: the wait comes out of `within_minutes`.
+
 </details>
 
 <details>
@@ -712,6 +737,7 @@ claude mcp list
 - Unknown `operator` value → `no_match_operator` with the agency list.
 - `line: "S50"` from Bratislava hl.st. to Trnava → only S50 trains; `line: "S99"` → `no_match_line`.
 - `find_connection_with_transfer` between cities with no direct train — verify 5 min ≤ wait ≤ 180 min.
+- `plan_trip` from Bratislava hl.st. to Humenné with `departure_after: "07:00"` → the first journey changes at Košice with 8 minutes to spare; with `min_transfer_minutes: 15` no journey has a `transferWaitMinutes` under 15, and `min_transfer_minutes: 30` with `max_transfer_minutes: 20` is refused.
 - `plan_trip` between cities with both kinds of journey (Kúty → Trnava) → direct trains and changes interleaved by time, no change that a direct train beats.
 - `sort_by: "latest_departure"` from Žilina to Bratislava hl.st. → the night train at `27:10` first, then `21:28`; with `arrive_by: "17:00"` the first journey is the last one that arrives by then.
 - `plan_trip` from Bratislava hl.st. to Zvolen osob.st. on a weekday → no journey that leaves at 22:50 and arrives at 10:30 the next day by way of Košice.

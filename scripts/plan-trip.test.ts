@@ -127,6 +127,8 @@ const ALFA_TO_ZETA = {
   via: null,
   wheelchairOnly: false,
   sortBy: "earliest_departure",
+  minTransferMinutes: 5,
+  maxTransferMinutes: 180,
   offset: 0,
   limit: 20,
 } as const;
