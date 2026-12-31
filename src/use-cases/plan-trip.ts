@@ -7,7 +7,12 @@ import {
   type Leg,
 } from "./find-connection-with-transfer.js";
 import { pageOfList, WHOLE_LIST } from "./page-of-list.js";
-import { followingServiceDays, toMinutesGtfs } from "./service-calendar.js";
+import {
+  dateTimesOffDate,
+  followingServiceDays,
+  toMinutesGtfs,
+  type DateTimesOffDate,
+} from "./service-calendar.js";
 
 // The question both searches take; the planner asks it of each.
 export type PlanTripInput = FindTransferInput;
@@ -18,7 +23,8 @@ type JourneyTimes = Readonly<{
   totalDurationMinutes: number;
   international: boolean;
   borderCountries: ReadonlyArray<string>;
-}>;
+}> &
+  DateTimesOffDate;
 
 export type Journey =
   | (JourneyTimes & Readonly<{ changes: 0; legs: readonly [Leg] }>)
@@ -80,6 +86,10 @@ export function planTrip(
       changes: 0,
       departureTime: connection.departureTime,
       arrivalTime: connection.arrivalTime,
+      ...dateTimesOffDate(input.date, {
+        departMinutes: toMinutesGtfs(connection.departureTime),
+        arrivalMinutes: toMinutesGtfs(connection.arrivalTime),
+      }),
       totalDurationMinutes: connection.durationMinutes,
       international,
       borderCountries,

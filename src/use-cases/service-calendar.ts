@@ -56,6 +56,56 @@ export function toClock(minutes: number): string {
   return `${hh}:${mm}`;
 }
 
+function dateAfter(isoDate: string, days: number): string {
+  return new Date(Date.parse(`${isoDate}T00:00:00Z`) + days * MS_PER_DAY)
+    .toISOString()
+    .slice(0, 10);
+}
+
+// A moment the way a calendar and a watch show it.
+export type Moment = Readonly<{ isoDate: string; clock: string }>;
+
+// The day and ordinary clock of a moment counted in minutes from the
+// midnight that begins `isoDate`: 27:10 on the 12th is 03:10 on the 13th.
+export function momentAt(isoDate: string, minutes: number): Moment {
+  const daysOn = Math.floor(minutes / MINUTES_PER_DAY);
+  return {
+    isoDate: dateAfter(isoDate, daysOn),
+    clock: toClock(minutes - daysOn * MINUTES_PER_DAY),
+  };
+}
+
+// A clock of 24:00 or later, or one of the evening before, does not say on
+// its own which day it belongs to. Such a moment is spelled out as
+// "2027-01-13T03:10"; one on the date itself needs no such help.
+export function dateTimeIfOffDate(
+  isoDate: string,
+  minutes: number,
+): string | null {
+  if (minutes >= 0 && minutes < MINUTES_PER_DAY) return null;
+  const moment = momentAt(isoDate, minutes);
+  return `${moment.isoDate}T${moment.clock}`;
+}
+
+// What an answer carries next to `departureTime` and `arrivalTime`: each
+// field is there exactly when its clock is not one of the searched date.
+export type DateTimesOffDate = Readonly<{
+  departureDateTime?: string;
+  arrivalDateTime?: string;
+}>;
+
+export function dateTimesOffDate(
+  isoDate: string,
+  moments: Readonly<{ departMinutes: number; arrivalMinutes: number }>,
+): DateTimesOffDate {
+  const departure = dateTimeIfOffDate(isoDate, moments.departMinutes);
+  const arrival = dateTimeIfOffDate(isoDate, moments.arrivalMinutes);
+  return {
+    ...(departure === null ? {} : { departureDateTime: departure }),
+    ...(arrival === null ? {} : { arrivalDateTime: arrival }),
+  };
+}
+
 // One calendar date is covered by more than one GTFS service day: trips of
 // the previous service day with times past 24:00 are still on the road, and
 // a change that waits across midnight continues on the next one.
@@ -71,11 +121,8 @@ function serviceDaysAround(
   isoDate: string,
   dayOffsets: ReadonlyArray<number>,
 ): ReadonlyArray<ServiceDay> {
-  const midnightMs = Date.parse(`${isoDate}T00:00:00Z`);
   return dayOffsets.map((dayOffset) => {
-    const shifted = new Date(midnightMs + dayOffset * MS_PER_DAY)
-      .toISOString()
-      .slice(0, 10);
+    const shifted = dateAfter(isoDate, dayOffset);
     return {
       isoDate: shifted,
       gtfsDate: toGtfsDate(shifted),

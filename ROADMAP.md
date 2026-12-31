@@ -131,6 +131,17 @@ the next service day's trains as well, direct ones and journeys with a
 change; those trains themselves stay in the next day's answer. Covered
 offline by `scripts/last-train.test.ts`.
 
+### Booking links after midnight
+
+A booking link was put together from the date that was searched and the
+clock as the answer writes it. For a train that leaves after midnight
+that asked the operator's site for `date=2027-01-12&time=27:10`: an hour
+no site knows, on the day before the train runs. On a weekday of the
+2026/27 timetable that was 1,280 of the 39,978 links in the journeys
+between the 40 busiest stations. A link now asks for the day and hour the
+train leaves, `date=2027-01-13&time=03:10`. Covered offline by
+`scripts/after-midnight.test.ts`.
+
 ---
 
 ## ✅ Added after v8
@@ -187,6 +198,20 @@ the first row of one answer rather than the last row of the last one. With
 `arrive_by` the first row is the latest journey that still arrives in
 time. Trains that leave after midnight belong to the day they started on
 and come first. Covered offline by `scripts/last-train.test.ts`.
+
+### The day and hour after midnight
+
+A clock such as `34:30` is exact but has to be worked out: which day, and
+what hour. On a weekday of the 2026/27 timetable 1,003 of the 1,376 pairs
+between the 40 busiest stations have such a clock in their answer, most
+of them from a second train of the next morning. Wherever a clock is not
+on the date asked for, the answer now carries the calendar day and hour
+next to it, `"arrivalTime": "34:30", "arrivalDateTime":
+"2027-01-13T10:30"`, in every tool that answers with clocks; a clock on
+the date itself has no such field. The clocks stay, since lists are
+sorted by them. `departure_after` and `arrive_by` take them as well, up
+to `47:59`, so "be there by one in the morning" is `arrive_by: "25:00"`.
+Covered offline by `scripts/after-midnight.test.ts`.
 
 ---
 

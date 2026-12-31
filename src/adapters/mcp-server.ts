@@ -26,7 +26,10 @@ import { checkDelay } from "../use-cases/check-delay.js";
 import { getFeedWarning, buildFeedInfo } from "../use-cases/feed-status.js";
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
-const TIME_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+// A question counts its hours from the midnight that begins `date`, the way
+// the answers do, so a clock read in an answer can be sent back: up to the
+// end of the night after.
+const TIME_REGEX = /^([0-3]\d|4[0-7]):[0-5]\d$/;
 const SORT_BY_VALUES = [
   "earliest_departure",
   "earliest_arrival",
@@ -74,9 +77,21 @@ const VIA_DESCRIPTION =
   "station strictly between from and to. For transfer search the via may be " +
   "the interchange itself or an intermediate of either leg.";
 
+const PAST_MIDNIGHT_INPUT =
+  " Hours run on past midnight up to 47:59, as they do in the answers: " +
+  "25:30 is 01:30 on the morning after `date`.";
+
+const DEPARTURE_AFTER_DESCRIPTION =
+  "Earliest departure time HH:MM. Defaults to 00:00." +
+  PAST_MIDNIGHT_INPUT +
+  " From 24:00 on, only what is left of that date's timetable is searched; " +
+  "the next morning's own trains are in the answer for the next date.";
+
 const ARRIVE_BY_DESCRIPTION =
-  "Optional latest arrival time HH:MM (24h) at the destination. Filters out " +
-  "connections that arrive after this time.";
+  "Optional latest arrival time HH:MM at the destination. Filters out " +
+  "connections that arrive after this time." +
+  PAST_MIDNIGHT_INPUT +
+  " '25:00' asks to be there by one in the morning.";
 
 const WHEELCHAIR_DESCRIPTION =
   "Optional accessibility filter. When true, only trips explicitly marked " +
@@ -129,6 +144,13 @@ const OVERNIGHT_NOTE =
   "included; every result carries `serviceDate`, the day its timetable " +
   "belongs to. Pass that, not the searched date, to trip_id-based tools.";
 
+const DATE_TIME_NOTE =
+  " Times count from the midnight that begins the date asked for, so 27:10 " +
+  "is 03:10 the next morning. A time that falls on another day has " +
+  "`departureDateTime` or `arrivalDateTime` next to it with the calendar " +
+  "day and hour, e.g. '2027-01-13T03:10'; a time without one is on the " +
+  "date itself.";
+
 const SERVICE_DATE_DESCRIPTION =
   "Service date YYYY-MM-DD: the `serviceDate` of the result the trip_id came " +
   "from. For a train that set off before midnight it is the day before the " +
@@ -173,7 +195,8 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         MORE_NOTE +
         PLACE_NOTE +
         LINES_NOTE +
-        OVERNIGHT_NOTE,
+        OVERNIGHT_NOTE +
+        DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         from: z.string().min(1).describe(FROM_DESCRIPTION),
@@ -186,7 +209,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           .string()
           .regex(TIME_REGEX)
           .optional()
-          .describe("Earliest departure time HH:MM (24h). Defaults to 00:00."),
+          .describe(DEPARTURE_AFTER_DESCRIPTION),
         arrive_by: z
           .string()
           .regex(TIME_REGEX)
@@ -241,7 +264,8 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         MORE_NOTE +
         PLACE_NOTE +
         LINES_NOTE +
-        OVERNIGHT_NOTE,
+        OVERNIGHT_NOTE +
+        DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         from: z.string().min(1).describe(FROM_DESCRIPTION),
@@ -254,7 +278,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           .string()
           .regex(TIME_REGEX)
           .optional()
-          .describe("Earliest departure time HH:MM (24h). Defaults to 00:00."),
+          .describe(DEPARTURE_AFTER_DESCRIPTION),
         arrive_by: z
           .string()
           .regex(TIME_REGEX)
@@ -323,7 +347,8 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         MORE_NOTE +
         PLACE_NOTE +
         LINES_NOTE +
-        OVERNIGHT_NOTE,
+        OVERNIGHT_NOTE +
+        DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         from: z.string().min(1).describe(FROM_DESCRIPTION),
@@ -333,7 +358,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           .string()
           .regex(TIME_REGEX)
           .optional()
-          .describe("Earliest departure time HH:MM (24h). Defaults to 00:00."),
+          .describe(DEPARTURE_AFTER_DESCRIPTION),
         arrive_by: z
           .string()
           .regex(TIME_REGEX)
@@ -383,7 +408,8 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "List departures from a Slovak railway station on a given date, sorted by time." +
         MORE_NOTE +
         LINES_NOTE +
-        OVERNIGHT_NOTE,
+        OVERNIGHT_NOTE +
+        DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         station: z.string().min(1).describe(STATION_DESCRIPTION),
@@ -442,7 +468,8 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "Return the full stop list for one or more trips matching a human train " +
         "number (e.g. 'Ex 603', 'R 681', 'RJ 1046') on a given date. Matches against " +
         "both route_short_name and trip_short_name so either form works." +
-        LINES_NOTE,
+        LINES_NOTE +
+        DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         train_number: z
@@ -640,7 +667,8 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "Return a multi-line fixed-width block showing the full stop list of a trip: " +
         "header line with train number/route/date, meta line with duration and badges, " +
         "then one line per stop with time and a ● marker connected by │. Intended for " +
-        "direct rendering in a chat message. Structured `summary` preserved alongside.",
+        "direct rendering in a chat message. Structured `summary` preserved alongside." +
+        DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         trip_id: z
@@ -711,7 +739,8 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "departures from a fuzzy-matched station. Useful for 'what's next at Žilina?'. " +
         "`found` says how many trains are still to leave today; get_timetable " +
         "lists the whole day." +
-        LINES_NOTE,
+        LINES_NOTE +
+        DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         station: z.string().min(1).describe(STATION_DESCRIPTION),
@@ -733,7 +762,8 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "Return an RFC-7946 GeoJSON Feature with a LineString geometry tracing the " +
         "trip's stop coordinates (lon/lat). Stops missing coordinates in the feed " +
         "are skipped and reported in `skippedStops`. Drop the `feature` object into " +
-        "any Leaflet/Mapbox/etc layer to draw the route on a map.",
+        "any Leaflet/Mapbox/etc layer to draw the route on a map." +
+        DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         trip_id: z.string().min(1).describe("GTFS trip_id (from a prior connection/trip result)."),
@@ -752,7 +782,8 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "metadata per trip (train number, duration, stops, operator, accessibility, " +
         "international flag, booking link, badges). Individual trips can come back " +
         "as `trip_not_found` or `not_running` without aborting the whole comparison. " +
-        "Does NOT rank — returns numbers, leaves the judgment to the caller.",
+        "Does NOT rank — returns numbers, leaves the judgment to the caller." +
+        DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         trip_ids: z.array(z.string().min(1)).min(2).max(5).describe("Between 2 and 5 GTFS trip_ids."),
@@ -772,12 +803,13 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "by default (`max_transfers=0`); set `max_transfers=1` to include one " +
         "interchange (5-min minimum wait). Results sorted by shortest duration, " +
         "200 to an answer." +
-        MORE_NOTE,
+        MORE_NOTE +
+        DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         from: z.string().min(1).describe("Departure station name (fuzzy matched)."),
         date: z.string().regex(DATE_REGEX).describe("Date YYYY-MM-DD."),
-        departure_after: z.string().regex(TIME_REGEX).optional().describe("Earliest departure HH:MM (24h). Default 00:00."),
+        departure_after: z.string().regex(TIME_REGEX).optional().describe(DEPARTURE_AFTER_DESCRIPTION),
         within_minutes: z.number().int().min(10).max(480).optional().describe("Travel-time budget in minutes. Default 120, max 480 (8h)."),
         max_transfers: z.union([z.literal(0), z.literal(1)]).optional().describe("0 = direct only (default), 1 = allow one change."),
         offset: OFFSET_INPUT,
@@ -833,7 +865,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
       inputSchema: {
         from: z.string().min(1).describe("Origin station name (fuzzy matched)."),
         date: z.string().regex(DATE_REGEX).describe("Date YYYY-MM-DD."),
-        departure_after: z.string().regex(TIME_REGEX).optional().describe("Earliest departure HH:MM. Default 00:00."),
+        departure_after: z.string().regex(TIME_REGEX).optional().describe(DEPARTURE_AFTER_DESCRIPTION),
         within_minutes: z.number().int().min(10).max(480).optional().describe("Travel-time budget in minutes. Default 120."),
         max_transfers: z.union([z.literal(0), z.literal(1)]).optional().describe("0 = direct only, 1 = allow one change."),
       },

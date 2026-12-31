@@ -7,6 +7,7 @@ import {
   checkDateInRange,
   toMinutesGtfs,
   toClock,
+  dateTimeIfOffDate,
   boardingServiceDays,
   onwardServiceDays,
 } from "./service-calendar.js";
@@ -27,6 +28,9 @@ export type ReachableStation = Readonly<{
   stopName: string;
   durationMinutes: number;
   arrivalTime: string;
+  // The day and hour of an arrival after midnight; absent while the clock
+  // is one of the searched date.
+  arrivalDateTime?: string;
   viaTransfer: string | null;
 }>;
 
@@ -171,11 +175,16 @@ export function findReachableStations(
   for (const [stopId, entry] of best) {
     const station = gtfs.stopsById.get(stopId);
     if (!station) continue;
+    const arrivalDateTime = dateTimeIfOffDate(
+      input.date,
+      toMinutesGtfs(entry.arrivalTime),
+    );
     stations.push({
       stopId,
       stopName: station.stopName,
       durationMinutes: entry.durationMinutes,
       arrivalTime: entry.arrivalTime,
+      ...(arrivalDateTime === null ? {} : { arrivalDateTime }),
       viaTransfer: entry.viaTransfer,
     });
   }

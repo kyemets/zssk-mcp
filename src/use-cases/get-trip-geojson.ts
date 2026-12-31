@@ -1,5 +1,12 @@
 import type { GtfsIndex } from "../entities/gtfs-index.js";
-import { serviceRunsOn, toGtfsDate, checkDateInRange } from "./service-calendar.js";
+import {
+  serviceRunsOn,
+  toGtfsDate,
+  checkDateInRange,
+  toMinutesGtfs,
+  dateTimesOffDate,
+  type DateTimesOffDate,
+} from "./service-calendar.js";
 
 export type GetTripGeojsonInput = Readonly<{
   tripId: string;
@@ -28,7 +35,8 @@ export type TripFeature = Readonly<{
         arrivalTime: string;
         departureTime: string;
         coordinates: readonly [number, number];
-      }>
+      }> &
+        DateTimesOffDate
     >;
   }>;
 }>;
@@ -90,6 +98,10 @@ export function getTripGeojson(gtfs: GtfsIndex, input: GetTripGeojsonInput): Get
       stopName: station.stopName,
       arrivalTime: st.arrivalTime.slice(0, 5),
       departureTime: st.departureTime.slice(0, 5),
+      ...dateTimesOffDate(input.date, {
+        departMinutes: toMinutesGtfs(st.departureTime),
+        arrivalMinutes: toMinutesGtfs(st.arrivalTime),
+      }),
       coordinates: point,
     });
   }
