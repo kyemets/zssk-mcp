@@ -173,6 +173,8 @@ const ANY_TRAIN = {
   via: null,
   wheelchairOnly: false,
   sortBy: "earliest_departure",
+  minTransferMinutes: 5,
+  maxTransferMinutes: 180,
   line: null,
   offset: 0,
   limit: 20,
@@ -400,6 +402,7 @@ test("reachability counts an overnight train and a change after midnight", () =>
     departureAfter: "00:00",
     withinMinutes: 120,
     maxTransfers: 1,
+    minTransferMinutes: 5,
     offset: 0,
     limit: 200,
   });
@@ -454,6 +457,7 @@ test("reachability finds a change when a later departure is listed first at the 
     departureAfter: "00:00",
     withinMinutes: 120,
     maxTransfers: 1,
+    minTransferMinutes: 5,
     offset: 0,
     limit: 200,
   });

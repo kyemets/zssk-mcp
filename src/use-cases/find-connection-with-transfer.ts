@@ -37,6 +37,11 @@ export type FindTransferInput = Readonly<{
   via: string | null;
   wheelchairOnly: boolean;
   sortBy: SortBy;
+  // How long the change may take, in minutes from the first train's arrival
+  // to the second one's departure: time enough to cross the station, and a
+  // wait the traveller is ready for.
+  minTransferMinutes: number;
+  maxTransferMinutes: number;
   // Which part of the list the answer holds (see Page).
   offset: number;
   limit: number;
@@ -117,10 +122,8 @@ export type FindTransferResult =
       feedEndDate: string;
     }>;
 
-// Policy: single transfer only, 5 min ≤ wait ≤ 180 min. Multi-leg search
-// explodes combinatorially and the extra legs add more noise than value.
-const MIN_TRANSFER_MINUTES = 5;
-const MAX_TRANSFER_WAIT_MINUTES = 180;
+// Policy: single transfer only. Multi-leg search explodes combinatorially
+// and the extra legs add more noise than value.
 
 // One way of changing trains, before it is decided whether it is worth
 // offering: the two trains, where they meet, and the times that decide.
@@ -277,14 +280,15 @@ export function findConnectionWithTransfer(
           []) {
           if (leg2Dep.tripId === leg1TripId) continue;
 
-          // The wait window is far shorter than a day, so at most one
-          // service day can put this departure inside it.
+          // The longest wait that can be asked for is shorter than a day,
+          // so at most one service day can put this departure inside it.
           const leg2DepGtfsMinutes = toMinutesGtfs(leg2Dep.departureTime);
           const leg2Day = leg2Days.find((day) => {
             const wait =
               leg2DepGtfsMinutes + day.offsetMinutes - hubArrivalMinutes;
             return (
-              wait >= MIN_TRANSFER_MINUTES && wait <= MAX_TRANSFER_WAIT_MINUTES
+              wait >= input.minTransferMinutes &&
+              wait <= input.maxTransferMinutes
             );
           });
           if (!leg2Day) continue;

@@ -18,6 +18,9 @@ export type FindReachableInput = Readonly<{
   departureAfter: string;
   withinMinutes: number;
   maxTransfers: 0 | 1;
+  // The least time a change of trains takes, in minutes. The longest wait
+  // needs no limit of its own: it comes out of the travel budget.
+  minTransferMinutes: number;
   // Which part of the list the answer holds (see Page).
   offset: number;
   limit: number;
@@ -50,11 +53,6 @@ export type FindReachableResult =
   | Readonly<{ status: "ambiguous"; which: "from"; candidates: ReadonlyArray<StationCandidate> }>
   | Readonly<{ status: "no_match"; which: "from" }>
   | Readonly<{ status: "date_out_of_range"; date: string; feedStartDate: string; feedEndDate: string }>;
-
-// Transfer window for a 1-change reach: same policy as
-// find_connection_with_transfer so the two tools agree on what counts as a
-// feasible change.
-const MIN_TRANSFER_MINUTES = 5;
 
 // Answer "from A, within N minutes of travel starting after time T on date D,
 // where can I get to?". Direct-only by default; set maxTransfers=1 to also
@@ -139,7 +137,7 @@ export function findReachableStations(
             const leg2Day = leg2Days.find((candidate) => {
               const leg2DepMinutes = leg2DepGtfsMinutes + candidate.offsetMinutes;
               return (
-                leg2DepMinutes - atIntermediateMinutes >= MIN_TRANSFER_MINUTES &&
+                leg2DepMinutes - atIntermediateMinutes >= input.minTransferMinutes &&
                 leg2DepMinutes - depMinutes < input.withinMinutes
               );
             });

@@ -215,6 +215,8 @@ const ANY_TRAIN = {
   via: null,
   wheelchairOnly: false,
   sortBy: "earliest_departure",
+  minTransferMinutes: 5,
+  maxTransferMinutes: 180,
   line: null,
   offset: 0,
   limit: 20,
