@@ -130,6 +130,7 @@ scripts/
   after-midnight.test.ts  offline checks for the day and hour next to a clock after midnight, booking links, and questions that name such a clock
   transfer-wait.test.ts   offline checks for how long a change of trains may take when the question says so
   answer-size.test.ts     offline checks for how much a client has to read: no layout, the booking caveat said once, fewer journeys when asked for
+  unknown-inputs.test.ts  offline checks that an input a tool does not have is refused, with the inputs it does have
 .cache/             ignored by git — GTFS zip and extracted files
 ```
 
@@ -582,6 +583,42 @@ reachable from there in three hours with one change from 32.8 to 22.7 KB.
 </details>
 
 <details>
+<summary><strong>An input a tool does not have</strong></summary>
+<br>
+
+A tool takes the inputs its schema lists and no others. A name that is
+misspelt, or borrowed from another tool, is refused:
+
+```
+plan_trip { from: "Bratislava hl.st.", to: "Košice", date: "2027-01-12", wheelchair: true }
+→ MCP error -32602: Input validation error: Invalid arguments for tool plan_trip:
+  No such input: `wheelchair`. This tool takes: from, to, date, departure_after,
+  arrive_by, operator, train_types, via, wheelchair_only, sort_by,
+  min_transfer_minutes, max_transfer_minutes, limit, offset.
+```
+
+The refusal names what was sent and what can be sent instead, so the
+question can be put again as it was meant. Every input schema in the tool
+list says `"additionalProperties": false`, which tells a client the same
+before it asks.
+
+Such an input used to be dropped and the question answered without it. A
+wrong *required* input was always refused; a wrong optional one gave an
+answer that read as the answer to the question asked (a weekday of the
+2026/27 timetable):
+
+| Sent | Came back | Was meant |
+| --- | --- | --- |
+| `plan_trip` Bratislava hl.st. → Košice, `wheelchair: true` | 16 journeys | the 13 a wheelchair gets on: `wheelchair_only` |
+| the same, `departure_afer: "18:00"` | 16 journeys, from the morning on | the 2 after 18:00: `departure_after` |
+| the same, `train_type: ["Ex"]` | 16 journeys | 13: `train_types` |
+| `get_timetable` at Žilina, `operators: "RegioJet"` | 178 departures | 9: `operator` |
+| `find_reachable_stations` from Žilina, `limit: 5` | 95 stations | the tool has no `limit` |
+| `next_departures_from` at Žilina, `date: "2027-01-12"` | the departures of today | the tool has no `date`: `get_timetable` does |
+
+</details>
+
+<details>
 <summary><strong>Station matching</strong></summary>
 <br>
 
@@ -790,6 +827,7 @@ claude mcp list
 - A busy pair (`from: "Bratislava"`, `to: "Trnava"`) → `found` well above 20 and `nextOffset: 20`; the same call with `offset: 20` continues the list, and the last answer has `nextOffset: null`.
 - `plan_trip` from Bratislava hl.st. to Žilina with `limit: 3` → three journeys, the same `found` as without it and `nextOffset: 3`; with `offset: 3` as well, the next three. `limit: 0` and `limit: 21` are refused.
 - Any answer, as it arrives → one line of JSON, no indentation; a `booking` link has a `provider` and a `url` and nothing else.
+- `plan_trip` with `wheelchair: true`, or `find_reachable_stations` with `limit: 5` → refused with ``No such input: `wheelchair`. This tool takes: …`` and the inputs the tool does have; the same call with `wheelchair_only: true` is answered.
 - `next_departures_from` at Bratislava hl.st. late on a weekday evening → still lists trains, with `found` counting those left today.
 - Weekend / past date → `serviceRunsOn` filters correctly.
 - `ZSSK_GTFS_REFRESH=1 npm run dev` → forces a zip re-download.
@@ -888,6 +926,9 @@ Trains by operator "Flixtrain" from Bratislava hl.st.
 
 Check the delay of train Ex 42.
 → not_implemented (stub)
+
+plan_trip called with `wheelchair: true` (the input is `wheelchair_only`)
+→ refused: No such input: `wheelchair`. This tool takes: from, to, date, …
 ```
 
 </details>

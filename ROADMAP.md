@@ -240,6 +240,19 @@ the five tools that return a link, and the three route searches take a
 20 tools the new text is the old one without layout and without
 `booking.note`. Covered offline by `scripts/answer-size.test.ts`.
 
+### An input a tool does not have
+
+An input a tool does not have used to be dropped and the question answered
+without it. A misspelt required input was refused anyway; a misspelt
+optional one gave an answer that read as right: `wheelchair: true` in
+place of `wheelchair_only` returned all 16 journeys from Bratislava to
+Košice, three of them on a train a wheelchair does not get on, and
+`limit: 5` sent to `find_reachable_stations` returned 95 stations. Every
+tool now refuses such an input, names it, and lists the inputs it does
+take; every input schema says `additionalProperties: false`. A question
+without such an input is answered exactly as before. Covered offline by
+`scripts/unknown-inputs.test.ts`.
+
 ---
 
 ## ✅ Done earlier
