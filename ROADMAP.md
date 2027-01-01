@@ -142,6 +142,17 @@ between the 40 busiest stations. A link now asks for the day and hour the
 train leaves, `date=2027-01-13&time=03:10`. Covered offline by
 `scripts/after-midnight.test.ts`.
 
+### One download in a run of the live check
+
+The smoke script ends with a second start of the loader, there to show
+what a start from the cached copy costs. CI runs with
+`ZSSK_GTFS_REFRESH=1`, and that made the second start download the feed
+once more: two downloads in every run, and a run whose checks had all
+passed failed when the data portal dropped the second connection. The
+download is now forced for the first start only. The second reads the
+copy, in about 0.1 s where the download took 0.9, and the script fails if
+it fetches the feed while the copy is fresh.
+
 ---
 
 ## ✅ Added after v8
