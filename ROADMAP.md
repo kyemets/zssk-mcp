@@ -227,6 +227,19 @@ minutes, and `min_transfer_minutes` does the same in
 answer is what it was. A minimum above the maximum is refused. Covered
 offline by `scripts/transfer-wait.test.ts`.
 
+### How much there is to read
+
+A `plan_trip` answer between the 40 busiest stations was 35 KB at the
+median and up to 60 KB: thousands of tokens of a client's context for one
+question. 38% of that was indentation, and the sentence saying a booking
+link is best-effort, repeated in every train, was a sixth of the rest.
+Answers are now JSON on one line, the sentence is in the descriptions of
+the five tools that return a link, and the three route searches take a
+`limit` of 1 to 20 journeys. The same answer is 18.5 KB, 6.9 KB with
+`limit: 5`. Nothing else in an answer changed: over 33,744 answers of all
+20 tools the new text is the old one without layout and without
+`booking.note`. Covered offline by `scripts/answer-size.test.ts`.
+
 ---
 
 ## ✅ Done earlier

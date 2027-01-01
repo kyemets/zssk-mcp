@@ -129,6 +129,7 @@ scripts/
   last-train.test.ts      offline checks for the latest-first order and for journeys that run on into the next morning
   after-midnight.test.ts  offline checks for the day and hour next to a clock after midnight, booking links, and questions that name such a clock
   transfer-wait.test.ts   offline checks for how long a change of trains may take when the question says so
+  answer-size.test.ts     offline checks for how much a client has to read: no layout, the booking caveat said once, fewer journeys when asked for
 .cache/             ignored by git — GTFS zip and extracted files
 ```
 
@@ -246,11 +247,12 @@ silently returning an empty list that looks like "no trains".
   arrive), `"shortest_trip"` (total travel time), or `"latest_departure"`
   (from the last train of the day backwards).
 - Every connection / leg / trip result now carries a **`booking`** object
-  with `{ provider, url, note }`. The URL is a best-effort deep-link into
+  with `{ provider, url }`. The URL is a best-effort deep-link into
   the operator's booking portal (`ik.zssk.sk` for ZSSK/Trezka, RegioJet
   for RJ, Leo Express for LE) with `from`, `to`, `date`, `time` query
   params. If the portal ignores them, the user still lands on the right
-  site and fills the form manually.
+  site and fills the form manually. The tools that return a link say so
+  in their descriptions, once, not in every link.
 - Every result also carries **`international: boolean`** and
   **`borderCountries: string[]`** (ISO 3166-1 alpha-2), detected by a
   conservative substring match on stop names / headsign against a
@@ -518,7 +520,7 @@ list carries two fields:
 
 | Tool | One answer holds |
 | --- | --- |
-| `plan_trip`, `find_connection`, `find_connection_with_transfer` | 20 journeys |
+| `plan_trip`, `find_connection`, `find_connection_with_transfer` | `limit` journeys (default 20, 1 to 20) |
 | `get_timetable` | `limit` departures (default 20, up to 200) |
 | `search_stations` | `limit` stations (default 20, up to 100) |
 | `find_stations_nearby` | 50 stations |
@@ -535,6 +537,47 @@ station it finds.
 Why it matters: on a weekday of the 2026/27 timetable nearly a third of the
 `plan_trip` answers between the 40 busiest stations hold more than 20
 journeys, and 522 of the 907 stations have more than 20 departures a day.
+
+</details>
+
+<details>
+<summary><strong>How much there is to read</strong></summary>
+<br>
+
+An answer is read by a model or a program, and every byte of it is paid
+for in the client's context. Three things keep it small:
+
+- **No layout.** The text of every answer is JSON on one line, without
+  indentation, and so is the `zssk://feed/info` resource. To read one by
+  eye, pipe it through `jq`.
+- **`limit`** on `plan_trip`, `find_connection` and
+  `find_connection_with_transfer`: how many journeys one answer holds, 1
+  to 20, and 20 when it is not given. "When is the next train to Žilina"
+  needs three journeys, not twenty. `found` and `nextOffset` work as for
+  any list: with `limit: 3` the answer says `"nextOffset": 3`, and the same
+  call with `offset: 3` gives the next three.
+- **The booking caveat once.** A `booking` link is `{ provider, url }`.
+  That the link is best-effort is said in the description of each tool
+  that returns one, not repeated in every train.
+
+```jsonc
+// plan_trip from Bratislava hl.st. to Žilina on a weekday, limit: 3
+{ "status": "ok", "found": 36, "nextOffset": 3, "journeys": [ /* 3 */ ] }
+```
+
+What it comes to on a weekday of the 2026/27 timetable, for `plan_trip`
+between the 40 busiest stations (17 journeys in the usual answer):
+
+| Answer | Size at the median | Largest |
+| --- | --- | --- |
+| before: indented, caveat in every link | 35.3 KB | 59.7 KB |
+| now | 18.5 KB | 31.1 KB |
+| now, `limit: 5` | 6.9 KB | 8.6 KB |
+| now, `limit: 1` | 1.6 KB | 1.9 KB |
+
+The tools without booking links lose their indentation only: the
+timetable of Bratislava hl.st. goes from 9.5 to 6.4 KB, the stations
+reachable from there in three hours with one change from 32.8 to 22.7 KB.
 
 </details>
 
@@ -745,6 +788,8 @@ claude mcp list
 - `sort_by: "latest_departure"` from Žilina to Bratislava hl.st. → the first journey says `"departureDateTime": "…T03:10"` on the day after the date, and its booking link asks for that day at `03:10`.
 - `get_timetable` at Galanta → the first train of the day, which pulled in at `23:56`, has an `arrivalDateTime` of the evening before.
 - A busy pair (`from: "Bratislava"`, `to: "Trnava"`) → `found` well above 20 and `nextOffset: 20`; the same call with `offset: 20` continues the list, and the last answer has `nextOffset: null`.
+- `plan_trip` from Bratislava hl.st. to Žilina with `limit: 3` → three journeys, the same `found` as without it and `nextOffset: 3`; with `offset: 3` as well, the next three. `limit: 0` and `limit: 21` are refused.
+- Any answer, as it arrives → one line of JSON, no indentation; a `booking` link has a `provider` and a `url` and nothing else.
 - `next_departures_from` at Bratislava hl.st. late on a weekday evening → still lists trains, with `found` counting those left today.
 - Weekend / past date → `serviceRunsOn` filters correctly.
 - `ZSSK_GTFS_REFRESH=1 npm run dev` → forces a zip re-download.
