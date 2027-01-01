@@ -3,7 +3,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
-import { loadGtfs } from "../src/adapters/gtfs-loader.js";
+import { FEED_MAX_AGE_MS, loadGtfs } from "../src/adapters/gtfs-loader.js";
 import { createMcpServer } from "../src/adapters/mcp-server.js";
 import type { GtfsIndex } from "../src/entities/gtfs-index.js";
 import { toGtfsDate } from "../src/use-cases/service-calendar.js";
@@ -2063,8 +2063,21 @@ async function main(): Promise<void> {
     `expected no_match_line, got ${bogusLine.status}`,
   );
 
+  // A second start finds the copy the first one left and reads it. A run
+  // told to fetch a new copy (CI is, with ZSSK_GTFS_REFRESH=1) did so at its
+  // start; asked again here it would download twice, and give the data
+  // portal a second chance to drop the connection and fail a run that had
+  // passed.
+  delete process.env.ZSSK_GTFS_REFRESH;
   const warmStart = Date.now();
-  await loadGtfs();
+  const restarted = await loadGtfs();
+  const copyIsFresh =
+    Date.now() - feed.downloadedAt.getTime() <= FEED_MAX_AGE_MS;
+  assert(
+    !copyIsFresh ||
+      restarted.downloadedAt.getTime() === feed.downloadedAt.getTime(),
+    "the second start downloaded the feed again though its copy was fresh",
+  );
   console.log(`\n=== warm-cache reload: ${Date.now() - warmStart}ms ===`);
   console.log("\n[smoke] all assertions passed.");
 }

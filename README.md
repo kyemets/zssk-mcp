@@ -759,6 +759,11 @@ feed's last day can be tried without waiting for one:
 SMOKE_DATE=2027-01-01 npx tsx scripts/smoke.ts
 ```
 
+The feed is fetched at most once in a run, at its start. The script ends
+with a second start of the loader, which must find that copy and read it:
+with `ZSSK_GTFS_REFRESH=1`, as in CI, the download is forced for the first
+start only.
+
 </details>
 
 <details>
