@@ -122,31 +122,39 @@ export type FindTransferResult =
       feedEndDate: string;
     }>;
 
-// Policy: single transfer only. Multi-leg search explodes combinatorially
-// and the extra legs add more noise than value.
+// One change only here. Journeys with two are looked for on their own, in
+// find-connection-with-two-transfers.ts, and share with this search what
+// the question means.
 
-// One way of changing trains, before it is decided whether it is worth
-// offering: the two trains, where they meet, and the times that decide.
-type Change = Readonly<{
-  leg1Day: ServiceDay;
-  leg1Trip: Trip;
-  leg1Dep: StopTime;
-  leg1Stops: ReadonlyArray<StopTime>;
-  hub: StopTime;
-  leg2Day: ServiceDay;
-  leg2Trip: Trip;
-  leg2Dep: StopTime;
-  leg2Arr: StopTime;
-  leg2Stops: ReadonlyArray<StopTime>;
-  departMinutes: number;
-  arriveMinutes: number;
-  waitMinutes: number;
+// The question apart from how its answer is ordered and cut.
+export type TransferQuestion = Omit<
+  FindTransferInput,
+  "sortBy" | "offset" | "limit"
+>;
+
+// A question taken to mean something: the stations its places stand for,
+// the trains that may be ridden, and its clocks as minutes of the date.
+export type UnderstoodQuestion = Readonly<{
+  fromName: string;
+  fromStations: ReadonlyArray<Station>;
+  fromIds: ReadonlySet<string>;
+  toName: string;
+  toStations: ReadonlyArray<Station>;
+  toIds: ReadonlySet<string>;
+  viaStopId: string | null;
+  viaStopName: string | null;
+  allowedAgencyIds: ReadonlySet<string> | null;
+  allowedTypes: ReadonlySet<string> | null;
+  afterMinutes: number;
+  arriveByMinutes: number | null;
 }>;
 
-export function findConnectionWithTransfer(
+export type QuestionRefusal = Exclude<FindTransferResult, { status: "ok" }>;
+
+export function understandQuestion(
   gtfs: GtfsIndex,
-  input: FindTransferInput,
-): FindTransferResult {
+  input: TransferQuestion,
+): Readonly<{ status: "ok"; question: UnderstoodQuestion }> | QuestionRefusal {
   const dateCheck = checkDateInRange(gtfs, input.date);
   if (!dateCheck.ok) {
     return {
@@ -204,14 +212,63 @@ export function findConnectionWithTransfer(
     };
   }
 
-  const afterMinutes = toMinutesGtfs(input.departureAfter);
-  const arriveByMinutes = input.arriveBy ? toMinutesGtfs(input.arriveBy) : null;
-  const leg2Days = onwardServiceDays(input.date);
   const fromStations = fromMatch.place.stations;
   const toStations = toMatch.place.stations;
-  const fromIds = new Set(fromStations.map((station) => station.stopId));
-  const toIds = new Set(toStations.map((station) => station.stopId));
-  const allowedTypes = normalizeTrainTypes(input.trainTypes);
+  return {
+    status: "ok",
+    question: {
+      fromName: fromMatch.place.name,
+      fromStations,
+      fromIds: new Set(fromStations.map((station) => station.stopId)),
+      toName: toMatch.place.name,
+      toStations,
+      toIds: new Set(toStations.map((station) => station.stopId)),
+      viaStopId,
+      viaStopName,
+      allowedAgencyIds,
+      allowedTypes: normalizeTrainTypes(input.trainTypes),
+      afterMinutes: toMinutesGtfs(input.departureAfter),
+      arriveByMinutes: input.arriveBy ? toMinutesGtfs(input.arriveBy) : null,
+    },
+  };
+}
+
+// One way of changing trains, before it is decided whether it is worth
+// offering: the two trains, where they meet, and the times that decide.
+type Change = Readonly<{
+  leg1Day: ServiceDay;
+  leg1Trip: Trip;
+  leg1Dep: StopTime;
+  leg1Stops: ReadonlyArray<StopTime>;
+  hub: StopTime;
+  leg2Day: ServiceDay;
+  leg2Trip: Trip;
+  leg2Dep: StopTime;
+  leg2Arr: StopTime;
+  leg2Stops: ReadonlyArray<StopTime>;
+  departMinutes: number;
+  arriveMinutes: number;
+  waitMinutes: number;
+}>;
+
+export function findConnectionWithTransfer(
+  gtfs: GtfsIndex,
+  input: FindTransferInput,
+): FindTransferResult {
+  const understood = understandQuestion(gtfs, input);
+  if (understood.status !== "ok") return understood;
+  const {
+    fromStations,
+    toStations,
+    fromIds,
+    toIds,
+    viaStopId,
+    allowedAgencyIds,
+    allowedTypes,
+    afterMinutes,
+    arriveByMinutes,
+  } = understood.question;
+  const leg2Days = onwardServiceDays(input.date);
 
   // Every way to change once that fits the question, boards a train of the
   // given service day and is there by `latestArrival`. Most are thrown away
@@ -482,11 +539,11 @@ export function findConnectionWithTransfer(
   return {
     status: "ok",
     date: input.date,
-    from: fromMatch.place.name,
+    from: understood.question.fromName,
     fromStations: fromStations.map((station) => station.stopName),
-    to: toMatch.place.name,
+    to: understood.question.toName,
     toStations: toStations.map((station) => station.stopName),
-    via: viaStopName,
+    via: understood.question.viaStopName,
     sortBy: input.sortBy,
     found: page.found,
     nextOffset: page.nextOffset,
@@ -525,7 +582,7 @@ function sortItineraries(itineraries: Itinerary[], sortBy: SortBy): void {
   }
 }
 
-function makeLeg(
+export function makeLeg(
   gtfs: GtfsIndex,
   trip: Trip,
   dep: StopTime,
@@ -579,7 +636,7 @@ function makeLeg(
   };
 }
 
-function agencyAllowed(
+export function agencyAllowed(
   gtfs: GtfsIndex,
   trip: Trip,
   allowed: ReadonlySet<string>,

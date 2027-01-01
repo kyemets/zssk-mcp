@@ -6,12 +6,17 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { FEED_MAX_AGE_MS, loadGtfs } from "../src/adapters/gtfs-loader.js";
 import { createMcpServer } from "../src/adapters/mcp-server.js";
 import type { GtfsIndex } from "../src/entities/gtfs-index.js";
-import { toGtfsDate } from "../src/use-cases/service-calendar.js";
+import {
+  serviceRunsOn,
+  toClock,
+  toGtfsDate,
+} from "../src/use-cases/service-calendar.js";
 import {
   findConnection,
   type SortBy,
 } from "../src/use-cases/find-connection.js";
 import { findConnectionWithTransfer } from "../src/use-cases/find-connection-with-transfer.js";
+import { findConnectionWithTwoTransfers } from "../src/use-cases/find-connection-with-two-transfers.js";
 import { findTripByNumber } from "../src/use-cases/find-trip-by-number.js";
 import { findStationsNearby } from "../src/use-cases/find-stations-nearby.js";
 import { resolvePlace } from "../src/use-cases/resolve-place.js";
@@ -126,6 +131,9 @@ function assertAliasResolvesTo(
 
 // How long a change of trains takes when a question does not say.
 const USUAL_WAIT = { minTransferMinutes: 5, maxTransferMinutes: 180 };
+// The single search, asked as a client that leaves `max_transfers` out
+// asks it: for as many changes as it goes to.
+const MOST_CHANGES = { maxTransfers: 2 } as const;
 
 type FcInput = Parameters<typeof findConnection>[1];
 
@@ -623,8 +631,10 @@ async function main(): Promise<void> {
 
   // === plan_trip ===
   console.log(`\n=== plan_trip  (Bratislava → Prešov, ${weekday}) ===`);
-  const plan = planTrip(gtfs, toPresov);
+  const plan = planTrip(gtfs, { ...toPresov, ...MOST_CHANGES });
   assert(plan.status === "ok", `plan_trip status: ${plan.status}`);
+  const twoChanges = findConnectionWithTwoTransfers(gtfs, toPresov);
+  assert(twoChanges.status === "ok", `two changes: ${twoChanges.status}`);
   const everyDirect = findConnection(
     gtfs,
     fc({ ...toPresov, limit: Number.POSITIVE_INFINITY }),
@@ -643,14 +653,15 @@ async function main(): Promise<void> {
     );
     assert(
       !beaten,
-      `plan_trip offers a change at ${journey.transferAt} (${journey.departureTime}→${journey.arrivalTime}) that a direct train beats`,
+      `plan_trip offers ${journey.changes} changes (${journey.departureTime}→${journey.arrivalTime}) that a direct train beats`,
     );
   }
-  // The planner can do no better and no worse than the better of the two
+  // The planner can do no better and no worse than the best of the three
   // searches it is made of.
   const bestArrival = [
     everyDirect.connections[0]?.arrivalTime,
     transfers.itineraries[0]?.arrivalTime,
+    ...twoChanges.itineraries.map((itinerary) => itinerary.arrivalTime),
   ]
     .filter((time) => time !== undefined)
     .sort()[0];
@@ -661,7 +672,8 @@ async function main(): Promise<void> {
   console.log(
     `count=${plan.journeys.length}: ` +
       `${plan.journeys.filter((j) => j.changes === 0).length} direct, ` +
-      `${plan.journeys.filter((j) => j.changes === 1).length} with a change`,
+      `${plan.journeys.filter((j) => j.changes === 1).length} with a change, ` +
+      `${plan.journeys.filter((j) => j.changes === 2).length} with two`,
   );
 
   // === plan_trip by the name of a town ===
@@ -672,7 +684,11 @@ async function main(): Promise<void> {
     departureAfter: "00:00",
     limit: Number.POSITIVE_INFINITY,
   };
-  const byTown = planTrip(gtfs, { ...toWien, from: "Bratislava" });
+  const byTown = planTrip(gtfs, {
+    ...toWien,
+    ...MOST_CHANGES,
+    from: "Bratislava",
+  });
   assert(byTown.status === "ok", `plan_trip by town status: ${byTown.status}`);
   assert(
     byTown.fromStations.length > 1 && byTown.toStations.length > 1,
@@ -1182,7 +1198,8 @@ async function main(): Promise<void> {
     sortBy: "earliest_departure" as SortBy,
     ...USUAL_WAIT,
   };
-  const wholePlan = planTrip(gtfs, { ...bratislavaToTrnava, ...WHOLE });
+  const planToTrnava = { ...bratislavaToTrnava, ...MOST_CHANGES };
+  const wholePlan = planTrip(gtfs, { ...planToTrnava, ...WHOLE });
   assert(wholePlan.status === "ok", `whole plan status: ${wholePlan.status}`);
   assert(
     wholePlan.found === wholePlan.journeys.length &&
@@ -1190,7 +1207,7 @@ async function main(): Promise<void> {
     `a plan asked for whole says ${wholePlan.found} found, next ${wholePlan.nextOffset}, and holds ${wholePlan.journeys.length}`,
   );
   const planRead = readToEnd("plan_trip Bratislava → Trnava", (offset) => {
-    const answer = planTrip(gtfs, { ...bratislavaToTrnava, offset, limit: 20 });
+    const answer = planTrip(gtfs, { ...planToTrnava, offset, limit: 20 });
     assert(answer.status === "ok", `plan answer status: ${answer.status}`);
     return { ...answer, entries: answer.journeys };
   });
@@ -1354,7 +1371,7 @@ async function main(): Promise<void> {
   // Asked from the last train backwards, the list is the day's own list the
   // other way round, and it opens with the latest departure of them all.
   const latestFirst = planTrip(gtfs, {
-    ...bratislavaToTrnava,
+    ...planToTrnava,
     ...WHOLE,
     sortBy: "latest_departure",
   });
@@ -1381,7 +1398,8 @@ async function main(): Promise<void> {
   console.log(`the last way from Bratislava to Trnava leaves at ${lastDeparture}`);
 
   // No journey with a change is offered that a journey of the next morning
-  // makes pointless: one that leaves no earlier and arrives no later.
+  // with as many or fewer changes makes pointless: one that leaves no
+  // earlier and arrives no later.
   // Checked between the fifteen busiest stations, both ways.
   const dayAfter = shiftDay(weekday, 1);
   const minutesOf = (time: string) =>
@@ -1400,12 +1418,12 @@ async function main(): Promise<void> {
   );
   let throughTheNight = 0;
   const dayPlans: Array<{
-    question: typeof bratislavaToTrnava & typeof WHOLE;
+    question: typeof planToTrnava & typeof WHOLE;
     journeys: ReadonlyArray<Journey>;
   }> = [];
   for (const { origin, destination } of busyPairs) {
     const question = {
-      ...bratislavaToTrnava,
+      ...planToTrnava,
       ...WHOLE,
       from: origin.stopName,
       to: destination.stopName,
@@ -1422,7 +1440,7 @@ async function main(): Promise<void> {
     const rivals = tomorrow.journeys
       .filter((journey) => journey.legs[0].serviceDate === dayAfter)
       .map((journey) => ({
-        direct: journey.changes === 0,
+        changes: journey.changes,
         departs: minutesOf(journey.departureTime) + 24 * 60,
         arrives: minutesOf(journey.arrivalTime) + 24 * 60,
       }));
@@ -1433,13 +1451,16 @@ async function main(): Promise<void> {
       if (arrives >= 24 * 60) throughTheNight += 1;
       const rival = rivals.find(
         (other) =>
+          other.changes <= journey.changes &&
           other.departs >= departs &&
           other.arrives <= arrives &&
-          (other.direct || other.departs > departs || other.arrives < arrives),
+          (other.changes < journey.changes ||
+            other.departs > departs ||
+            other.arrives < arrives),
       );
       assert(
         rival === undefined,
-        `${origin.stopName} → ${destination.stopName} ${journey.departureTime}–${journey.arrivalTime} with a change is offered though the next day has a journey from ${rival?.departs} to ${rival?.arrives} minutes`,
+        `${origin.stopName} → ${destination.stopName} ${journey.departureTime}–${journey.arrivalTime} with ${journey.changes} changes is offered though the next day has a journey with ${rival?.changes} from ${rival?.departs} to ${rival?.arrives} minutes`,
       );
     }
   }
@@ -1496,7 +1517,7 @@ async function main(): Promise<void> {
 
     if (boarded === left) continue;
     const question = {
-      ...bratislavaToTrnava,
+      ...planToTrnava,
       ...WHOLE,
       from: gtfs.stopsById.get(boarded.stopId)?.stopName ?? "",
       to: gtfs.stopsById.get(left.stopId)?.stopName ?? "",
@@ -1587,7 +1608,7 @@ async function main(): Promise<void> {
       );
       for (const journey of afterMidnight) {
         assert(
-          journey.changes === 1 || offered.has(JSON.stringify(journey)),
+          journey.changes > 0 || offered.has(JSON.stringify(journey)),
           `${where}: departure_after ${firstAfterMidnight} loses the train at ${journey.departureTime}`,
         );
       }
@@ -1672,11 +1693,26 @@ async function main(): Promise<void> {
   // The day's questions between busy stations asked again with more time
   // to change, with a short wait only, and with the widest window there
   // is. What must hold is worked out here from the journeys' own clocks.
-  const waitOf = (journey: Journey) =>
-    journey.changes === 1
-      ? minutesOf(journey.legs[1].departureTime) -
-        minutesOf(journey.legs[0].arrivalTime)
-      : null;
+  // The wait at each change of a journey: what the journey says it is, and
+  // what the clocks of the two trains make it.
+  const waitsOf = (journey: Journey) => {
+    const said =
+      journey.changes === 0
+        ? []
+        : journey.changes === 1
+          ? [journey.transferWaitMinutes]
+          : journey.transfers.map((transfer) => transfer.waitMinutes);
+    return journey.legs.slice(1).map((leg, index) => ({
+      said: said[index],
+      byTheClocks:
+        minutesOf(leg.departureTime) -
+        minutesOf(journey.legs[index]?.arrivalTime ?? ""),
+    }));
+  };
+  const everyWait = (journeys: ReadonlyArray<Journey>) =>
+    journeys.flatMap((journey) =>
+      waitsOf(journey).map((wait) => wait.byTheClocks),
+    );
   const firstThere = (journeys: ReadonlyArray<Journey>) =>
     Math.min(...journeys.map((journey) => minutesOf(journey.arrivalTime)));
   const directTrains = (journeys: ReadonlyArray<Journey>) =>
@@ -1700,14 +1736,14 @@ async function main(): Promise<void> {
       const answer = planTrip(gtfs, { ...question, ...window });
       assert(answer.status === "ok", `${pair} with ${asked}: ${answer.status}`);
       for (const journey of answer.journeys) {
-        if (journey.changes === 0) continue;
-        const byTheClocks = waitOf(journey) ?? Number.NaN;
-        assert(
-          journey.transferWaitMinutes === byTheClocks &&
-            byTheClocks >= window.minTransferMinutes &&
-            byTheClocks <= window.maxTransferMinutes,
-          `${pair} ${journey.departureTime}: a change of ${journey.transferWaitMinutes} minutes (${byTheClocks} by the clocks), asked for ${asked}`,
-        );
+        for (const { said, byTheClocks } of waitsOf(journey)) {
+          assert(
+            said === byTheClocks &&
+              byTheClocks >= window.minTransferMinutes &&
+              byTheClocks <= window.maxTransferMinutes,
+            `${pair} ${journey.departureTime}: a change of ${said} minutes (${byTheClocks} by the clocks), asked for ${asked}`,
+          );
+        }
       }
       assert(
         sameList(directTrains(answer.journeys), directTrains(usual)),
@@ -1729,10 +1765,10 @@ async function main(): Promise<void> {
         firstThere(anyWait) <= firstThere(usual),
       `${pair}: first there at minute ${firstThere(usual)}; with more time ${firstThere(moreTime)}, a short wait ${firstThere(shortWait)}, any wait ${firstThere(anyWait)}`,
     );
-    tightChanges += usual.filter((journey) => (waitOf(journey) ?? 15) < 15).length;
-    longWaits += usual.filter((journey) => (waitOf(journey) ?? 0) > 30).length;
-    underFiveMinutes += anyWait.filter((journey) => (waitOf(journey) ?? 5) < 5).length;
-    overThreeHours += anyWait.filter((journey) => (waitOf(journey) ?? 0) > 180).length;
+    tightChanges += everyWait(usual).filter((wait) => wait < 15).length;
+    longWaits += everyWait(usual).filter((wait) => wait > 30).length;
+    underFiveMinutes += everyWait(anyWait).filter((wait) => wait < 5).length;
+    overThreeHours += everyWait(anyWait).filter((wait) => wait > 180).length;
 
     // The ends of the window count as inside it. Asked for exactly the
     // wait of a change just offered, that change is offered again; asked
@@ -1816,6 +1852,179 @@ async function main(): Promise<void> {
   );
   console.log(
     `from ${busiest.stopName} in 8 hours: ${reachByMinimum.map(({ minimum, stations }) => `${stations.size} stations with ${minimum} minutes to change`).join(", ")}; ${reachedLater} of them later with 30 than with 5`,
+  );
+
+  // === journeys with two changes ===
+  console.log(`\n=== journeys with two changes (${weekday}) ===`);
+  // Between busy stations a third train seldom pays; between stations taken
+  // evenly from the whole network it is often the only way. Every third
+  // pair of the busy ones is asked about, and every pair of the others.
+  const spreadStations = Array.from(gtfs.stopsById.values())
+    .sort((a, b) => a.stopId.localeCompare(b.stopId))
+    .filter((_, index) => index % 70 === 0);
+  const spreadPlans = spreadStations.flatMap((origin) =>
+    spreadStations.flatMap((destination) => {
+      if (destination.stopId === origin.stopId) return [];
+      const question = {
+        ...planToTrnava,
+        ...WHOLE,
+        from: origin.stopName,
+        to: destination.stopName,
+      };
+      const answer = planTrip(gtfs, question);
+      // A name that towns far apart share is asked about elsewhere.
+      return answer.status === "ok"
+        ? [{ question, origin, journeys: answer.journeys, answer }]
+        : [];
+    }),
+  );
+  let twoChangeJourneys = 0;
+  let pairsWithTwoChanges = 0;
+  let reachedOnlyWithTwoChanges = 0;
+  for (const { question, journeys } of [
+    ...dayPlans.filter((_, index) => index % 3 === 0),
+    ...spreadPlans,
+  ]) {
+    const pair = `${question.from} → ${question.to}`;
+    // Asked for fewer changes, the search gives the same journeys less
+    // the ones with more.
+    for (const maxTransfers of [1, 0] as const) {
+      const fewer = planTrip(gtfs, { ...question, maxTransfers });
+      assert(
+        fewer.status === "ok" &&
+          sameList(
+            fewer.journeys,
+            journeys.filter((journey) => journey.changes <= maxTransfers),
+          ),
+        `${pair}: asked for at most ${maxTransfers} changes, the answer is not the day's journeys with that many`,
+      );
+    }
+
+    const withTwoChanges = journeys.flatMap((journey) =>
+      journey.changes === 2 ? [journey] : [],
+    );
+    for (const journey of withTwoChanges) {
+      const when = `${pair} ${journey.departureTime}–${journey.arrivalTime}`;
+      const [first, middle, last] = journey.legs;
+      assert(
+        first.toStop === middle.fromStop &&
+          middle.toStop === last.fromStop &&
+          journey.transfers[0].at === first.toStop &&
+          journey.transfers[1].at === middle.toStop,
+        `${when}: the trains do not meet where the journey says it changes`,
+      );
+      assert(
+        new Set(journey.legs.map((leg) => `${leg.serviceDate} ${leg.tripId}`))
+          .size === 3,
+        `${when}: a train is ridden twice`,
+      );
+      assert(
+        journey.departureTime === first.departureTime &&
+          journey.arrivalTime === last.arrivalTime &&
+          journey.totalDurationMinutes ===
+            minutesOf(journey.arrivalTime) - minutesOf(journey.departureTime),
+        `${when}: the journey's times are not those of its first and last train`,
+      );
+      for (const { said, byTheClocks } of waitsOf(journey)) {
+        assert(
+          said === byTheClocks &&
+            byTheClocks >= USUAL_WAIT.minTransferMinutes &&
+            byTheClocks <= USUAL_WAIT.maxTransferMinutes,
+          `${when}: a change of ${said} minutes (${byTheClocks} by the clocks)`,
+        );
+      }
+      // The second change buys something: no other journey of the answer
+      // leaves no earlier and arrives no later.
+      const rival = journeys.find(
+        (other) =>
+          other !== journey &&
+          minutesOf(other.departureTime) >= minutesOf(journey.departureTime) &&
+          minutesOf(other.arrivalTime) <= minutesOf(journey.arrivalTime),
+      );
+      assert(
+        rival === undefined,
+        `${when}: offered with two changes though ${rival?.departureTime}–${rival?.arrivalTime} with ${rival?.changes} leaves no earlier and arrives no later`,
+      );
+    }
+    twoChangeJourneys += withTwoChanges.length;
+    if (withTwoChanges.length > 0) pairsWithTwoChanges += 1;
+    if (withTwoChanges.length === journeys.length && journeys.length > 0) {
+      reachedOnlyWithTwoChanges += 1;
+    }
+  }
+
+  // A journey put together from the other searches is never missed. A
+  // train from the origin to its last stop, and a journey with one change
+  // from there, are three trains: the day's list has a journey that leaves
+  // no earlier than that train and is there no later.
+  let chains = 0;
+  for (const { question, origin, answer } of spreadPlans) {
+    const nameOf = (call: { stopId: string }) =>
+      gtfs.stopsById.get(call.stopId)?.stopName ?? "";
+    for (const boarded of gtfs.stopTimesByStop.get(origin.stopId) ?? []) {
+      const trip = gtfs.tripsById.get(boarded.tripId);
+      const calls = gtfs.stopTimesByTrip.get(boarded.tripId) ?? [];
+      const terminus = calls.at(-1);
+      if (trip === undefined || terminus === undefined) continue;
+      if (!serviceRunsOn(gtfs, trip.serviceId, toGtfsDate(weekday))) continue;
+      // The search leaves a train neither in the town it set out from nor
+      // when the train goes on to the destination itself.
+      const atOrigin = calls.filter((call) =>
+        answer.fromStations.includes(nameOf(call)),
+      );
+      const setsOut = Math.min(...atOrigin.map((call) => call.stopSequence));
+      if (
+        terminus.stopSequence <= boarded.stopSequence ||
+        answer.fromStations.includes(nameOf(terminus)) ||
+        calls.some(
+          (call) =>
+            call.stopSequence > setsOut &&
+            answer.toStations.includes(nameOf(call)),
+        )
+      )
+        continue;
+
+      const arrives = minutesOf(terminus.arrivalTime);
+      const onward = findConnectionWithTransfer(gtfs, {
+        ...bratislavaToTrnava,
+        ...WHOLE,
+        from: nameOf(terminus),
+        to: question.to,
+        departureAfter: toClock(arrives + USUAL_WAIT.minTransferMinutes),
+      });
+      if (onward.status !== "ok") break;
+      const rest = onward.itineraries.find(
+        (itinerary) =>
+          itinerary.legs[0].fromStop === nameOf(terminus) &&
+          itinerary.legs[0].tripId !== boarded.tripId &&
+          minutesOf(itinerary.departureTime) - arrives <=
+            USUAL_WAIT.maxTransferMinutes &&
+          !answer.fromStations.includes(itinerary.transferAt) &&
+          itinerary.arrivalTime < "24:00",
+      );
+      if (rest === undefined) break;
+      const leaves = Math.min(
+        ...atOrigin.map((call) => minutesOf(call.departureTime)),
+      );
+      assert(
+        answer.journeys.some(
+          (journey) =>
+            minutesOf(journey.departureTime) >= leaves &&
+            minutesOf(journey.arrivalTime) <= minutesOf(rest.arrivalTime),
+        ),
+        `${question.from} → ${question.to}: train ${trip.shortName} to ${nameOf(terminus)}, then ${rest.departureTime}–${rest.arrivalTime} with a change at ${rest.transferAt}, is there by ${rest.arrivalTime}; no journey of the day's list that leaves as late is`,
+      );
+      chains += 1;
+      break;
+    }
+  }
+  // The timetable has journeys for all of this to act on.
+  assert(
+    twoChangeJourneys > 0 && reachedOnlyWithTwoChanges > 0 && chains > 0,
+    `${twoChangeJourneys} journeys with two changes, ${reachedOnlyWithTwoChanges} pairs reached only so, ${chains} journeys put together from the other searches`,
+  );
+  console.log(
+    `${spreadStations.length} stations across the network, ${spreadPlans.length} pairs, and every third pair of the busy ones: ${twoChangeJourneys} journeys with two changes in ${pairsWithTwoChanges} pairs, ${reachedOnlyWithTwoChanges} of them reached no other way; asked for fewer changes, each pair gives the same journeys less those; ${chains} journeys put together from the other searches, none missed`,
   );
 
   // === how much there is to read ===

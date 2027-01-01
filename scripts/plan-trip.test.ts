@@ -133,6 +133,10 @@ const ALFA_TO_ZETA = {
   limit: 20,
 } as const;
 
+// The single search, asked as a client that leaves `max_transfers` out
+// asks it: for as many changes as it goes to.
+const PLAN_ALFA_TO_ZETA = { ...ALFA_TO_ZETA, maxTransfers: 2 } as const;
+
 // What a journey looks like on a departure board: its clock times, where it
 // changes, and the trains it uses.
 type Summary = Readonly<{
@@ -164,7 +168,7 @@ function plannedJourneys(
   feed: GtfsIndex,
   query: Partial<Parameters<typeof planTrip>[1]>,
 ): ReadonlyArray<Summary> {
-  const result = planTrip(feed, { ...ALFA_TO_ZETA, ...query });
+  const result = planTrip(feed, { ...PLAN_ALFA_TO_ZETA, ...query });
   assert.equal(result.status, "ok");
   if (result.status !== "ok") return [];
   return result.journeys.map((journey) => ({
@@ -355,7 +359,7 @@ test("stations with no direct train between them get journeys with a change only
 });
 
 test("a journey says how many changes it has and how long it takes", () => {
-  const result = planTrip(MIXED, ALFA_TO_ZETA);
+  const result = planTrip(MIXED, PLAN_ALFA_TO_ZETA);
 
   assert.equal(result.status, "ok");
   if (result.status !== "ok") return;
@@ -411,14 +415,14 @@ test("a change is judged against every direct train of the day, not only those t
 });
 
 test("a station nobody knows is reported, with which end of the journey it was", () => {
-  assert.deepEqual(planTrip(MIXED, { ...ALFA_TO_ZETA, to: "Nowhere" }), {
+  assert.deepEqual(planTrip(MIXED, { ...PLAN_ALFA_TO_ZETA, to: "Nowhere" }), {
     status: "no_match",
     which: "to",
   });
 });
 
 test("an unknown operator is reported with the operators that exist", () => {
-  assert.deepEqual(planTrip(MIXED, { ...ALFA_TO_ZETA, operator: "NoSuchRail" }), {
+  assert.deepEqual(planTrip(MIXED, { ...PLAN_ALFA_TO_ZETA, operator: "NoSuchRail" }), {
     status: "no_match_operator",
     operator: "NoSuchRail",
     available: ["Fixture Rail"],
@@ -426,7 +430,7 @@ test("an unknown operator is reported with the operators that exist", () => {
 });
 
 test("a date outside the timetable is reported with the dates it covers", () => {
-  assert.deepEqual(planTrip(MIXED, { ...ALFA_TO_ZETA, date: "2030-01-01" }), {
+  assert.deepEqual(planTrip(MIXED, { ...PLAN_ALFA_TO_ZETA, date: "2030-01-01" }), {
     status: "date_out_of_range",
     date: "2030-01-01",
     feedStartDate: "20260101",

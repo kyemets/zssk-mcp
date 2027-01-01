@@ -209,7 +209,10 @@ function journeysWithAChange(feed: GtfsIndex) {
 }
 
 function plannedJourneys(feed: GtfsIndex) {
-  const result = planTrip(feed, ALFA_TO_ZETA_ON_TUESDAY);
+  const result = planTrip(feed, {
+    ...ALFA_TO_ZETA_ON_TUESDAY,
+    maxTransfers: 2,
+  });
   assert.equal(result.status, "ok");
   if (result.status !== "ok") throw new Error("unreachable");
   return result.journeys;

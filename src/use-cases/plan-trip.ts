@@ -4,18 +4,28 @@ import {
   findConnectionWithTransfer,
   type FindTransferInput,
   type FindTransferResult,
+  type Itinerary,
   type Leg,
 } from "./find-connection-with-transfer.js";
+import {
+  findConnectionWithTwoTransfers,
+  type Transfer,
+  type TwoTransferItinerary,
+} from "./find-connection-with-two-transfers.js";
 import { pageOfList, WHOLE_LIST } from "./page-of-list.js";
 import {
   dateTimesOffDate,
   followingServiceDays,
+  toClock,
   toMinutesGtfs,
   type DateTimesOffDate,
 } from "./service-calendar.js";
 
-// The question both searches take; the planner asks it of each.
-export type PlanTripInput = FindTransferInput;
+// The question every search takes, and how many changes of trains the
+// traveller will make at most; the planner asks it of each search that
+// number allows.
+export type PlanTripInput = FindTransferInput &
+  Readonly<{ maxTransfers: 0 | 1 | 2 }>;
 
 type JourneyTimes = Readonly<{
   departureTime: string;
@@ -34,6 +44,12 @@ export type Journey =
         transferAt: string;
         transferWaitMinutes: number;
         legs: readonly [Leg, Leg];
+      }>)
+  | (JourneyTimes &
+      Readonly<{
+        changes: 2;
+        transfers: readonly [Transfer, Transfer];
+        legs: readonly [Leg, Leg, Leg];
       }>);
 
 export type PlanTripResult =
@@ -72,12 +88,6 @@ export function planTrip(
   }
   if (direct.status !== "ok") return direct;
 
-  const withChange = findConnectionWithTransfer(gtfs, {
-    ...input,
-    ...WHOLE_LIST,
-  });
-  if (withChange.status !== "ok") return withChange;
-
   // Every direct train is offered, even a slow one that a change overtakes:
   // staying in one seat is a choice of its own.
   const journeys: Journey[] = direct.connections.map((connection) => {
@@ -97,15 +107,37 @@ export function planTrip(
     };
   });
 
+  let withOneChange: ReadonlyArray<Itinerary> = [];
+  if (input.maxTransfers >= 1) {
+    const found = findConnectionWithTransfer(gtfs, { ...input, ...WHOLE_LIST });
+    if (found.status !== "ok") return found;
+    withOneChange = found.itineraries;
+  }
+  let withTwoChanges: ReadonlyArray<TwoTransferItinerary> = [];
+  if (input.maxTransfers === 2) {
+    const found = findConnectionWithTwoTransfers(gtfs, input);
+    if (found.status !== "ok") return found;
+    withTwoChanges = found.itineraries;
+  }
+
   // A journey that runs on past midnight is measured against the next
-  // morning's direct trains too. Those are not offered: they belong to the
-  // next day's answer.
-  const lastArrival = Math.max(
-    ...withChange.itineraries.map((itinerary) =>
-      toMinutesGtfs(itinerary.arrivalTime),
-    ),
-  );
-  const nextDayDirectTimes = followingServiceDays(input.date).flatMap((day) => {
+  // morning's journeys with fewer changes too. Those are not offered: they
+  // belong to the next day's answer.
+  const timesOf = (
+    timed: Readonly<{ departureTime: string; arrivalTime: string }>,
+    offsetMinutes: number,
+  ): Times => ({
+    departs: toMinutesGtfs(timed.departureTime) + offsetMinutes,
+    arrives: toMinutesGtfs(timed.arrivalTime) + offsetMinutes,
+  });
+  const lastArrivalOf = (
+    timed: ReadonlyArray<Readonly<{ arrivalTime: string }>>,
+  ): number =>
+    Math.max(...timed.map((journey) => toMinutesGtfs(journey.arrivalTime)));
+  const nextDays = followingServiceDays(input.date);
+
+  const lastArrival = lastArrivalOf([...withOneChange, ...withTwoChanges]);
+  const nextDayDirectTimes = nextDays.flatMap((day) => {
     if (lastArrival < day.offsetMinutes) return [];
     const nextDay = findConnection(gtfs, {
       ...input,
@@ -121,28 +153,65 @@ export function planTrip(
         `${day.isoDate} could not be searched though ${input.date} could: ${nextDay.status}`,
       );
     }
-    return nextDay.connections.map((connection) => ({
-      departs: toMinutesGtfs(connection.departureTime) + day.offsetMinutes,
-      arrives: toMinutesGtfs(connection.arrivalTime) + day.offsetMinutes,
-    }));
+    return nextDay.connections.map((connection) =>
+      timesOf(connection, day.offsetMinutes),
+    );
   });
 
-  // A change is worth its trouble only when no direct train leaves no
-  // earlier and arrives no later. A tie goes to the direct train.
+  // A change is worth its trouble only when no journey with fewer changes
+  // leaves no earlier and arrives no later. A tie goes to the journey with
+  // fewer changes, and that one stays whatever a journey with more does.
+  const beatenBy = (
+    rivals: ReadonlyArray<Times>,
+    journey: Readonly<{ departureTime: string; arrivalTime: string }>,
+  ): boolean => {
+    const { departs, arrives } = timesOf(journey, 0);
+    return rivals.some(
+      (rival) => rival.departs >= departs && rival.arrives <= arrives,
+    );
+  };
   const directTimes = [
-    ...direct.connections.map((connection) => ({
-      departs: toMinutesGtfs(connection.departureTime),
-      arrives: toMinutesGtfs(connection.arrivalTime),
-    })),
+    ...direct.connections.map((connection) => timesOf(connection, 0)),
     ...nextDayDirectTimes,
   ];
-  for (const itinerary of withChange.itineraries) {
-    const departs = toMinutesGtfs(itinerary.departureTime);
-    const arrives = toMinutesGtfs(itinerary.arrivalTime);
-    const beaten = directTimes.some(
-      (train) => train.departs >= departs && train.arrives <= arrives,
+  for (const itinerary of withOneChange) {
+    if (beatenBy(directTimes, itinerary)) continue;
+    journeys.push({ changes: 1, ...itinerary });
+  }
+  const timesWithFewerThanTwo = [
+    ...directTimes,
+    ...withOneChange.map((itinerary) => timesOf(itinerary, 0)),
+  ];
+  const twoChangesStanding = withTwoChanges.filter(
+    (itinerary) => !beatenBy(timesWithFewerThanTwo, itinerary),
+  );
+
+  // What is left with two changes and runs on past midnight is measured
+  // against the next morning's journeys with one change as well. Only
+  // those that are there no later than the last of them can matter.
+  const lastArrivalWithTwoChanges = lastArrivalOf(twoChangesStanding);
+  const nextDayOneChangeTimes = nextDays.flatMap((day) => {
+    if (lastArrivalWithTwoChanges < day.offsetMinutes) return [];
+    const nextDay = findConnectionWithTransfer(gtfs, {
+      ...input,
+      ...WHOLE_LIST,
+      date: day.isoDate,
+      departureAfter: "00:00",
+      arriveBy: toClock(lastArrivalWithTwoChanges - day.offsetMinutes),
+    });
+    if (nextDay.status === "date_out_of_range") return [];
+    if (nextDay.status !== "ok") {
+      throw new Error(
+        `${day.isoDate} could not be searched though ${input.date} could: ${nextDay.status}`,
+      );
+    }
+    return nextDay.itineraries.map((itinerary) =>
+      timesOf(itinerary, day.offsetMinutes),
     );
-    if (!beaten) journeys.push({ changes: 1, ...itinerary });
+  });
+  for (const itinerary of twoChangesStanding) {
+    if (beatenBy(nextDayOneChangeTimes, itinerary)) continue;
+    journeys.push({ changes: 2, ...itinerary });
   }
 
   journeys.sort(
@@ -164,6 +233,10 @@ export function planTrip(
     journeys: page.entries,
   };
 }
+
+// When a journey leaves and is there, in minutes from the midnight that
+// begins the searched date.
+type Times = Readonly<{ departs: number; arrives: number }>;
 
 function inOrder(a: Journey, b: Journey, sortBy: SortBy): number {
   switch (sortBy) {

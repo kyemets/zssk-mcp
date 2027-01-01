@@ -134,7 +134,7 @@ const MIN_TRANSFER_DESCRIPTION =
   "not say whether one that tight can be made.";
 
 const MAX_TRANSFER_DESCRIPTION =
-  "Longest wait between the two trains, in whole minutes from 0 to " +
+  "Longest wait for the next train at a change, in whole minutes from 0 to " +
   `${LONGEST_TRANSFER_MINUTES}. Default ${USUAL_MAX_TRANSFER_MINUTES}. ` +
   "Lower it for 'no more than half an hour between trains'; raise it when " +
   "nothing is found, since a small station can have hours between its " +
@@ -142,6 +142,10 @@ const MAX_TRANSFER_DESCRIPTION =
 
 const MIN_TRANSFER_WITH_A_CHANGE_DESCRIPTION =
   MIN_TRANSFER_DESCRIPTION + " Only matters with max_transfers=1.";
+
+const PLAN_MAX_TRANSFERS_DESCRIPTION =
+  "Most changes of trains a journey may have: 0 for direct trains only, 1, " +
+  "or 2. Default 2, which is also the most the search goes to.";
 
 const WHEELCHAIR_DESCRIPTION =
   "Optional accessibility filter. When true, only trips explicitly marked " +
@@ -262,15 +266,18 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
       title: "Plan a trip",
       description:
         "Plan a journey between two Slovak railway stations or towns on a given date: " +
-        "direct trains and journeys with one change, in one list. Start here " +
-        "for any 'how do I get from A to B' question. Every direct train is " +
-        "listed; a journey with a change is listed only when no other journey " +
-        "leaves no earlier and arrives no later. Each journey has `changes` " +
-        "(0 or 1), its total duration and one or two `legs`; with a change it " +
-        "also says where to change and how long the wait is: 5 to 180 " +
-        "minutes unless `min_transfer_minutes` and `max_transfer_minutes` " +
-        "say otherwise. One answer holds 20 journeys, or as few as `limit` " +
-        "asks for." +
+        "direct trains and journeys with one or two changes, in one list. " +
+        "Start here for any 'how do I get from A to B' question. Every " +
+        "direct train is listed; a journey with changes is listed only when " +
+        "no journey with as many or fewer changes leaves no earlier and " +
+        "arrives no later. `max_transfers` sets the most changes looked for. " +
+        "Each journey has `changes` (0, 1 or 2), its total duration and a " +
+        "leg in `legs` for each train. With one change it says where " +
+        "(`transferAt`) and how long the wait is (`transferWaitMinutes`); " +
+        "with two, `transfers` holds `at` and `waitMinutes` for each, in " +
+        "order. A wait is 5 to 180 minutes unless `min_transfer_minutes` " +
+        "and `max_transfer_minutes` say otherwise. One answer holds 20 " +
+        "journeys, or as few as `limit` asks for." +
         MORE_NOTE +
         PLACE_NOTE +
         LINES_NOTE +
@@ -315,6 +322,10 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         max_transfer_minutes: TRANSFER_MINUTES_INPUT.describe(
           MAX_TRANSFER_DESCRIPTION,
         ),
+        max_transfers: z
+          .literal([0, 1, 2])
+          .optional()
+          .describe(PLAN_MAX_TRANSFERS_DESCRIPTION),
         limit: JOURNEY_LIMIT_INPUT,
         offset: OFFSET_INPUT,
       }),
@@ -334,6 +345,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           wheelchairOnly: args.wheelchair_only ?? false,
           sortBy: args.sort_by ?? "earliest_departure",
           ...wait,
+          maxTransfers: args.max_transfers ?? 2,
           offset: args.offset ?? 0,
           limit: args.limit ?? MAX_JOURNEYS,
         }),

@@ -173,7 +173,11 @@ function changes(feed: GtfsIndex, wait: Wait) {
 
 // Every journey of the planner: its trains and, with a change, the wait.
 function planned(feed: GtfsIndex, wait: Wait) {
-  const result = planTrip(feed, { ...ALFA_TO_ZETA_ON_TUESDAY, ...wait });
+  const result = planTrip(feed, {
+    ...ALFA_TO_ZETA_ON_TUESDAY,
+    ...wait,
+    maxTransfers: 2,
+  });
   assert.equal(result.status, "ok");
   if (result.status !== "ok") throw new Error("unreachable");
   return result.journeys.map((journey) => ({

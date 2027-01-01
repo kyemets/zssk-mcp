@@ -258,7 +258,7 @@ test("a tool that takes inputs lists them, one that takes none says so", async (
       "No such input: `line`. This tool takes: from, to, date, " +
       "departure_after, arrive_by, operator, train_types, via, " +
       "wheelchair_only, sort_by, min_transfer_minutes, " +
-      "max_transfer_minutes, limit, offset.",
+      "max_transfer_minutes, max_transfers, limit, offset.",
   );
   assert.equal(
     feedInfo.text,

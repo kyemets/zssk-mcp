@@ -12,7 +12,7 @@
     "dev": "tsx src/main.ts",
     "start": "node dist/main.js",
     "typecheck": "tsc --noEmit",
-    "test": "tsx scripts/overnight.test.ts && tsx scripts/feed-download.test.ts && tsx scripts/feed-refresh.test.ts && tsx scripts/lines.test.ts && tsx scripts/plan-trip.test.ts && tsx scripts/places.test.ts && tsx scripts/station-names.test.ts && tsx scripts/paging.test.ts && tsx scripts/last-train.test.ts && tsx scripts/after-midnight.test.ts && tsx scripts/transfer-wait.test.ts && tsx scripts/answer-size.test.ts && tsx scripts/unknown-inputs.test.ts",
+    "test": "tsx scripts/overnight.test.ts && tsx scripts/feed-download.test.ts && tsx scripts/feed-refresh.test.ts && tsx scripts/lines.test.ts && tsx scripts/plan-trip.test.ts && tsx scripts/places.test.ts && tsx scripts/station-names.test.ts && tsx scripts/paging.test.ts && tsx scripts/last-train.test.ts && tsx scripts/after-midnight.test.ts && tsx scripts/transfer-wait.test.ts && tsx scripts/answer-size.test.ts && tsx scripts/unknown-inputs.test.ts && tsx scripts/two-changes.test.ts",
     "smoke": "npm test && tsx scripts/smoke.ts"
   },
   "dependencies": {
