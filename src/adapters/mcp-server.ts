@@ -221,6 +221,25 @@ const READ_ONLY_ANNOTATIONS = {
   openWorldHint: false,
 } as const;
 
+// A misspelt input, or one borrowed from another tool, used to be dropped
+// and the question answered without it: every train, for a traveller who
+// asked for those a wheelchair gets on. It is refused instead, with the
+// names that do exist, so the question can be put again as it was meant.
+function onlyTheseInputs<Shape extends z.ZodRawShape>(shape: Shape) {
+  const names = Object.keys(shape);
+  const taken =
+    names.length === 0
+      ? "This tool takes no inputs."
+      : `This tool takes: ${names.join(", ")}.`;
+  return z.strictObject(shape, {
+    error: (issue) => {
+      if (issue.code !== "unrecognized_keys") return undefined;
+      const unknown = issue.keys.map((key) => `\`${key}\``).join(", ");
+      return `No such input: ${unknown}. ${taken}`;
+    },
+  });
+}
+
 export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
   const server = new McpServer({ name: "zssk-mcp", version: "0.8.0" });
 
@@ -259,7 +278,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         OVERNIGHT_NOTE +
         DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
-      inputSchema: {
+      inputSchema: onlyTheseInputs({
         from: z.string().min(1).describe(FROM_DESCRIPTION),
         to: z.string().min(1).describe(TO_DESCRIPTION),
         date: z
@@ -298,7 +317,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         ),
         limit: JOURNEY_LIMIT_INPUT,
         offset: OFFSET_INPUT,
-      },
+      }),
     },
     async (args) => {
       const wait = transferWait(args);
@@ -339,7 +358,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         OVERNIGHT_NOTE +
         DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
-      inputSchema: {
+      inputSchema: onlyTheseInputs({
         from: z.string().min(1).describe(FROM_DESCRIPTION),
         to: z.string().min(1).describe(TO_DESCRIPTION),
         date: z
@@ -382,7 +401,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
               "Case-insensitive. An unknown line returns no_match_line with " +
               "the lines that exist; list_lines describes them.",
           ),
-      },
+      }),
     },
     async (args) =>
       answer((gtfs) =>
@@ -426,7 +445,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         OVERNIGHT_NOTE +
         DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
-      inputSchema: {
+      inputSchema: onlyTheseInputs({
         from: z.string().min(1).describe(FROM_DESCRIPTION),
         to: z.string().min(1).describe(TO_DESCRIPTION),
         date: z.string().regex(DATE_REGEX).describe("Travel date YYYY-MM-DD."),
@@ -462,7 +481,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         ),
         limit: JOURNEY_LIMIT_INPUT,
         offset: OFFSET_INPUT,
-      },
+      }),
     },
     async (args) => {
       const wait = transferWait(args);
@@ -497,7 +516,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         OVERNIGHT_NOTE +
         DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
-      inputSchema: {
+      inputSchema: onlyTheseInputs({
         station: z.string().min(1).describe(STATION_DESCRIPTION),
         date: z
           .string()
@@ -529,7 +548,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
               "this station under this line number. Case-insensitive. An " +
               "unknown line returns no_match_line with the lines that exist.",
           ),
-      },
+      }),
     },
     async (args) =>
       answer((gtfs) =>
@@ -558,7 +577,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         BOOKING_NOTE +
         DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
-      inputSchema: {
+      inputSchema: onlyTheseInputs({
         train_number: z
           .string()
           .min(1)
@@ -570,7 +589,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           .boolean()
           .optional()
           .describe(WHEELCHAIR_DESCRIPTION),
-      },
+      }),
     },
     async (args) =>
       answer((gtfs) =>
@@ -593,7 +612,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "coordinates in the feed are skipped." +
         MORE_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
-      inputSchema: {
+      inputSchema: onlyTheseInputs({
         lat: z
           .number()
           .min(-90)
@@ -611,7 +630,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           .optional()
           .describe("Search radius in km. Default 10, max 500."),
         offset: OFFSET_INPUT,
-      },
+      }),
     },
     async (args) =>
       answer((gtfs) =>
@@ -636,7 +655,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         NAME_SPELLING_NOTE +
         MORE_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
-      inputSchema: {
+      inputSchema: onlyTheseInputs({
         query: z
           .string()
           .min(1)
@@ -649,7 +668,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           .optional()
           .describe("Max rows. Default 20."),
         offset: OFFSET_INPUT,
-      },
+      }),
     },
     async (args) =>
       answer((gtfs) =>
@@ -673,7 +692,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "Use it to see which lines call at a station or what a line number " +
         "means, then pass the line to find_connection or get_timetable.",
       annotations: READ_ONLY_ANNOTATIONS,
-      inputSchema: {
+      inputSchema: onlyTheseInputs({
         station: z
           .string()
           .min(1)
@@ -690,7 +709,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
               "and diacritic-insensitive. An unknown one returns " +
               "no_match_network with the systems that exist.",
           ),
-      },
+      }),
     },
     async (args) =>
       answer((gtfs) =>
@@ -710,7 +729,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "drop it into Google Calendar / Apple Calendar / Outlook. Handles GTFS " +
         "post-midnight times (>= 24:00) by bumping the calendar date.",
       annotations: READ_ONLY_ANNOTATIONS,
-      inputSchema: {
+      inputSchema: onlyTheseInputs({
         trip_id: z
           .string()
           .min(1)
@@ -718,7 +737,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
             "The GTFS trip_id — take this from a previous find_connection / find_trip_by_number result.",
           ),
         date: z.string().regex(DATE_REGEX).describe(SERVICE_DATE_DESCRIPTION),
-      },
+      }),
     },
     async (args) =>
       answer((gtfs) =>
@@ -738,7 +757,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "resource — provided as a tool so agents without MCP-resource support can " +
         "still access it.",
       annotations: READ_ONLY_ANNOTATIONS,
-      inputSchema: {},
+      inputSchema: onlyTheseInputs({}),
     },
     async () => {
       const feed = currentFeed();
@@ -757,13 +776,13 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "direct rendering in a chat message. Structured `summary` preserved alongside." +
         DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
-      inputSchema: {
+      inputSchema: onlyTheseInputs({
         trip_id: z
           .string()
           .min(1)
           .describe("The GTFS trip_id (from a find_connection / find_trip_by_number result)."),
         date: z.string().regex(DATE_REGEX).describe(SERVICE_DATE_DESCRIPTION),
-      },
+      }),
     },
     async (args) => answer((gtfs) => renderTripRoute(gtfs, { tripId: args.trip_id, date: args.date })),
   );
@@ -777,7 +796,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "the train runs or · if not. Matches train number against route_short_name / " +
         "trip_short_name. Handy to ask 'does Ex 603 run on Sundays?' at a glance.",
       annotations: READ_ONLY_ANNOTATIONS,
-      inputSchema: {
+      inputSchema: onlyTheseInputs({
         train_number: z
           .string()
           .min(1)
@@ -786,7 +805,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           .string()
           .regex(/^\d{4}-\d{2}$/)
           .describe("Month as YYYY-MM, e.g. '2026-04'."),
-      },
+      }),
     },
     async (args) => answer((gtfs) => renderServiceCalendar(gtfs, {
       trainNumber: args.train_number,
@@ -805,10 +824,10 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "actual same-service-day operations. Trains of the previous service day " +
         "that leave after midnight count in the early-morning hours.",
       annotations: READ_ONLY_ANNOTATIONS,
-      inputSchema: {
+      inputSchema: onlyTheseInputs({
         station: z.string().min(1).describe(STATION_DESCRIPTION),
         date: z.string().regex(DATE_REGEX).describe("Date YYYY-MM-DD."),
-      },
+      }),
     },
     async (args) => answer((gtfs) => renderTimetableChart(gtfs, {
       station: args.station,
@@ -829,10 +848,10 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         LINES_NOTE +
         DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
-      inputSchema: {
+      inputSchema: onlyTheseInputs({
         station: z.string().min(1).describe(STATION_DESCRIPTION),
         limit: z.number().int().min(1).max(50).optional().describe("Max rows. Default 10."),
-      },
+      }),
     },
     async (args) => answer((gtfs) => nextDeparturesFrom(gtfs, {
       station: args.station,
@@ -852,10 +871,10 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "any Leaflet/Mapbox/etc layer to draw the route on a map." +
         DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
-      inputSchema: {
+      inputSchema: onlyTheseInputs({
         trip_id: z.string().min(1).describe("GTFS trip_id (from a prior connection/trip result)."),
         date: z.string().regex(DATE_REGEX).describe(SERVICE_DATE_DESCRIPTION),
-      },
+      }),
     },
     async (args) => answer((gtfs) => getTripGeojson(gtfs, { tripId: args.trip_id, date: args.date })),
   );
@@ -873,10 +892,10 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         BOOKING_NOTE +
         DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
-      inputSchema: {
+      inputSchema: onlyTheseInputs({
         trip_ids: z.array(z.string().min(1)).min(2).max(5).describe("Between 2 and 5 GTFS trip_ids."),
         date: z.string().regex(DATE_REGEX).describe(SERVICE_DATE_DESCRIPTION),
-      },
+      }),
     },
     async (args) => answer((gtfs) => compareTrips(gtfs, { tripIds: args.trip_ids, date: args.date })),
   );
@@ -895,7 +914,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         MORE_NOTE +
         DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
-      inputSchema: {
+      inputSchema: onlyTheseInputs({
         from: z.string().min(1).describe("Departure station name (fuzzy matched)."),
         date: z.string().regex(DATE_REGEX).describe("Date YYYY-MM-DD."),
         departure_after: z.string().regex(TIME_REGEX).optional().describe(DEPARTURE_AFTER_DESCRIPTION),
@@ -903,7 +922,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         max_transfers: z.union([z.literal(0), z.literal(1)]).optional().describe("0 = direct only (default), 1 = allow one change."),
         min_transfer_minutes: TRANSFER_MINUTES_INPUT.describe(MIN_TRANSFER_WITH_A_CHANGE_DESCRIPTION),
         offset: OFFSET_INPUT,
-      },
+      }),
     },
     async (args) => answer((gtfs) => findReachableStations(gtfs, {
       from: args.from,
@@ -931,10 +950,10 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "a `text` item with the raw SVG + structured summary for clients that don't " +
         "render SVG inline.",
       annotations: READ_ONLY_ANNOTATIONS,
-      inputSchema: {
+      inputSchema: onlyTheseInputs({
         trip_id: z.string().min(1).describe("GTFS trip_id (from a prior connection/trip result)."),
         date: z.string().regex(DATE_REGEX).describe(SERVICE_DATE_DESCRIPTION),
-      },
+      }),
     },
     async (args) => answerWithSvg((gtfs) => renderTripMap(gtfs, {
       tripId: args.trip_id,
@@ -953,14 +972,14 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "with a transfer are visually identical to direct ones — the `via` info is in " +
         "the per-dot tooltip. Response mirrors render_trip_map: both image and text.",
       annotations: READ_ONLY_ANNOTATIONS,
-      inputSchema: {
+      inputSchema: onlyTheseInputs({
         from: z.string().min(1).describe("Origin station name (fuzzy matched)."),
         date: z.string().regex(DATE_REGEX).describe("Date YYYY-MM-DD."),
         departure_after: z.string().regex(TIME_REGEX).optional().describe(DEPARTURE_AFTER_DESCRIPTION),
         within_minutes: z.number().int().min(10).max(480).optional().describe("Travel-time budget in minutes. Default 120."),
         max_transfers: z.union([z.literal(0), z.literal(1)]).optional().describe("0 = direct only, 1 = allow one change."),
         min_transfer_minutes: TRANSFER_MINUTES_INPUT.describe(MIN_TRANSFER_WITH_A_CHANGE_DESCRIPTION),
-      },
+      }),
     },
     async (args) => answerWithSvg((gtfs) => renderReachableMap(gtfs, {
       from: args.from,
@@ -980,12 +999,12 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "Stub endpoint. Real-time delay information is not yet wired up — returns a " +
         "not_implemented payload so the tool contract is public from v1.",
       annotations: READ_ONLY_ANNOTATIONS,
-      inputSchema: {
+      inputSchema: onlyTheseInputs({
         train_number: z
           .string()
           .min(1)
           .describe("Train number, e.g. 'R 605' or 'Ex 42'."),
-      },
+      }),
     },
     async (args) =>
       answer(() => checkDelay({ trainNumber: args.train_number })),
