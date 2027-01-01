@@ -39,7 +39,8 @@ const SORT_BY_VALUES = [
 ] as const;
 
 // A chat answer has room for about this many journeys, or this many
-// stations that can be reached; `offset` brings the next ones.
+// stations that can be reached; `offset` brings the next ones. A question
+// may ask for fewer journeys, never for more.
 const MAX_JOURNEYS = 20;
 const MAX_REACHABLE_STATIONS = 200;
 
@@ -66,6 +67,20 @@ const OFFSET_INPUT = z
   .describe(
     "Where in the list the answer starts. Default 0. Pass the `nextOffset` " +
       "of the previous answer to get the results that follow it.",
+  );
+
+// A question about the next train or two needs a few journeys, not twenty:
+// five are about a third of the text of a usual answer.
+const JOURNEY_LIMIT_INPUT = z
+  .number()
+  .int()
+  .min(1)
+  .max(MAX_JOURNEYS)
+  .optional()
+  .describe(
+    `Most results in one answer, 1 to ${MAX_JOURNEYS}. Default ` +
+      `${MAX_JOURNEYS}. Ask for as few as the question needs: the answer is ` +
+      "that much shorter, and `nextOffset` still leads to the rest.",
   );
 
 const OPERATOR_DESCRIPTION =
@@ -174,6 +189,14 @@ const LINES_NOTE =
   "there, each with its regional transport system; empty outside those " +
   "systems. list_lines explains them.";
 
+// Said here once instead of in every link: the sentence repeated in each
+// train was a sixth of a journey list.
+const BOOKING_NOTE =
+  " Every train in the answer has a `booking` link to its operator's booking " +
+  "site with the journey filled in. The link is best-effort: the site may " +
+  "ignore what is filled in and open its home page, and the form is then " +
+  "filled in by hand.";
+
 const OVERNIGHT_NOTE =
   " Trains that set off the evening before and call here after midnight are " +
   "included; every result carries `serviceDate`, the day its timetable " +
@@ -227,10 +250,12 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "(0 or 1), its total duration and one or two `legs`; with a change it " +
         "also says where to change and how long the wait is: 5 to 180 " +
         "minutes unless `min_transfer_minutes` and `max_transfer_minutes` " +
-        "say otherwise. One answer holds 20 journeys." +
+        "say otherwise. One answer holds 20 journeys, or as few as `limit` " +
+        "asks for." +
         MORE_NOTE +
         PLACE_NOTE +
         LINES_NOTE +
+        BOOKING_NOTE +
         OVERNIGHT_NOTE +
         DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -271,6 +296,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         max_transfer_minutes: TRANSFER_MINUTES_INPUT.describe(
           MAX_TRANSFER_DESCRIPTION,
         ),
+        limit: JOURNEY_LIMIT_INPUT,
         offset: OFFSET_INPUT,
       },
     },
@@ -290,7 +316,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           sortBy: args.sort_by ?? "earliest_departure",
           ...wait,
           offset: args.offset ?? 0,
-          limit: MAX_JOURNEYS,
+          limit: args.limit ?? MAX_JOURNEYS,
         }),
       );
     },
@@ -305,10 +331,11 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "on a given date. " +
         "Use it when only direct trains are wanted or to filter by line; " +
         "plan_trip also offers journeys with a change. One answer holds 20 " +
-        "trains." +
+        "trains, or as few as `limit` asks for." +
         MORE_NOTE +
         PLACE_NOTE +
         LINES_NOTE +
+        BOOKING_NOTE +
         OVERNIGHT_NOTE +
         DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -343,6 +370,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           .enum(SORT_BY_VALUES)
           .optional()
           .describe(SORT_BY_DESCRIPTION),
+        limit: JOURNEY_LIMIT_INPUT,
         offset: OFFSET_INPUT,
         line: z
           .string()
@@ -371,7 +399,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           sortBy: args.sort_by ?? "earliest_departure",
           line: args.line ?? null,
           offset: args.offset ?? 0,
-          limit: MAX_JOURNEYS,
+          limit: args.limit ?? MAX_JOURNEYS,
         }),
       ),
   );
@@ -389,10 +417,12 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "trains that share several stations are offered once, changing where " +
         "the wait is longest, and a journey is left out when another leaves " +
         "no earlier and arrives no later. plan_trip gives these together " +
-        "with direct trains. One answer holds 20 journeys." +
+        "with direct trains. One answer holds 20 journeys, or as few as " +
+        "`limit` asks for." +
         MORE_NOTE +
         PLACE_NOTE +
         LINES_NOTE +
+        BOOKING_NOTE +
         OVERNIGHT_NOTE +
         DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -430,6 +460,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         max_transfer_minutes: TRANSFER_MINUTES_INPUT.describe(
           MAX_TRANSFER_DESCRIPTION,
         ),
+        limit: JOURNEY_LIMIT_INPUT,
         offset: OFFSET_INPUT,
       },
     },
@@ -449,7 +480,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
           sortBy: args.sort_by ?? "earliest_departure",
           ...wait,
           offset: args.offset ?? 0,
-          limit: MAX_JOURNEYS,
+          limit: args.limit ?? MAX_JOURNEYS,
         }),
       );
     },
@@ -524,6 +555,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "number (e.g. 'Ex 603', 'R 681', 'RJ 1046') on a given date. Matches against " +
         "both route_short_name and trip_short_name so either form works." +
         LINES_NOTE +
+        BOOKING_NOTE +
         DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
@@ -838,6 +870,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "international flag, booking link, badges). Individual trips can come back " +
         "as `trip_not_found` or `not_running` without aborting the whole comparison. " +
         "Does NOT rank — returns numbers, leaves the judgment to the caller." +
+        BOOKING_NOTE +
         DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
@@ -973,7 +1006,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         {
           uri: uri.href,
           mimeType: "application/json",
-          text: JSON.stringify(buildFeedInfo(currentFeed()), null, 2),
+          text: JSON.stringify(buildFeedInfo(currentFeed())),
         },
       ],
     }),
@@ -1005,13 +1038,13 @@ function transferWait(
   return { minTransferMinutes, maxTransferMinutes };
 }
 
+// The text is read by a program or a model, not on a screen: it carries no
+// line breaks or indentation, which were over a third of a journey list.
 function respond(gtfs: GtfsIndex, result: object) {
   const warning = getFeedWarning(gtfs);
   const payload = warning ? { ...result, _feed_warning: warning } : result;
   return {
-    content: [
-      { type: "text" as const, text: JSON.stringify(payload, null, 2) },
-    ],
+    content: [{ type: "text" as const, text: JSON.stringify(payload) }],
   };
 }
 
@@ -1025,10 +1058,7 @@ function respondWithSvg<T extends { status: string } & { svg?: string }>(
 ) {
   const warning = getFeedWarning(gtfs);
   const payload = warning ? { ...result, _feed_warning: warning } : result;
-  const text = {
-    type: "text" as const,
-    text: JSON.stringify(payload, null, 2),
-  };
+  const text = { type: "text" as const, text: JSON.stringify(payload) };
   if (result.status !== "ok" || !result.svg) {
     return { content: [text] };
   }

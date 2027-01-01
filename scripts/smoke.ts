@@ -1,6 +1,10 @@
 // Smoke test: runs every tool against the live feed. Exits non-zero on any
 // assertion failure so it can gate a prod deploy without a test framework.
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+
 import { loadGtfs } from "../src/adapters/gtfs-loader.js";
+import { createMcpServer } from "../src/adapters/mcp-server.js";
 import type { GtfsIndex } from "../src/entities/gtfs-index.js";
 import { toGtfsDate } from "../src/use-cases/service-calendar.js";
 import {
@@ -1812,6 +1816,177 @@ async function main(): Promise<void> {
   );
   console.log(
     `from ${busiest.stopName} in 8 hours: ${reachByMinimum.map(({ minimum, stations }) => `${stations.size} stations with ${minimum} minutes to change`).join(", ")}; ${reachedLater} of them later with 30 than with 5`,
+  );
+
+  // === how much there is to read ===
+  console.log(`\n=== how much there is to read (${weekday}) ===`);
+  // What is checked here is the text a client receives, so the questions
+  // go through the server, as a client's do: no answer carries layout, a
+  // booking link is an operator and an address, and a route search asked
+  // for a few journeys gives the first few of its list.
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await createMcpServer(() => feed).connect(serverSide);
+  const client = new Client({ name: "smoke", version: "0" });
+  await client.connect(clientSide);
+  type Asked = Record<string, unknown>;
+  const bookingLinksIn = (value: unknown): unknown[] => {
+    if (Array.isArray(value)) return value.flatMap(bookingLinksIn);
+    if (value === null || typeof value !== "object") return [];
+    return Object.entries(value).flatMap(([key, inner]) =>
+      key === "booking" ? [inner] : bookingLinksIn(inner),
+    );
+  };
+  let bookingLinks = 0;
+  const askServer = async (tool: string, question: Asked) => {
+    const asked = `${tool} ${JSON.stringify(question)}`;
+    const result = await client.callTool({ name: tool, arguments: question });
+    assert(result.isError !== true, `the server refused ${asked}`);
+    const blocks = result.content as ReadonlyArray<{ type: string; text?: string }>;
+    const text = blocks.find((block) => block.type === "text")?.text ?? "";
+    const body: Record<string, unknown> = JSON.parse(text);
+    assert(
+      text === JSON.stringify(body),
+      `${asked} is answered with line breaks or indentation`,
+    );
+    for (const link of bookingLinksIn(body)) {
+      bookingLinks += 1;
+      assert(
+        sameList(Object.keys(link as object), ["provider", "url"]),
+        `${asked} has a booking link of ${JSON.stringify(link)}`,
+      );
+    }
+    return { text, body };
+  };
+  // One answer of a route search: what it says of the whole list, and the
+  // journeys it holds, under whichever name the tool lists them.
+  const routeAnswer = async (tool: string, list: string, question: Asked) => {
+    const { text, body } = await askServer(tool, question);
+    assert(body.status === "ok", `${tool} ${JSON.stringify(question)}: ${body.status}`);
+    return {
+      bytes: text.length,
+      laidOutBytes: JSON.stringify(body, null, 2).length,
+      found: body.found as number,
+      nextOffset: body.nextOffset as number | null,
+      journeys: body[list] as ReadonlyArray<unknown>,
+    };
+  };
+  const middleOf = (values: ReadonlyArray<number>) =>
+    [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] ?? 0;
+  // Every twelfth pair: all fifteen stations are still asked from, and the
+  // server does the same to every answer.
+  const sizePlans = dayPlans.filter((_, index) => index % 12 === 0);
+  const usualBytes: number[] = [];
+  const laidOutBytes: number[] = [];
+  const fiveJourneyBytes: number[] = [];
+  let shorterAnswers = 0;
+  let secondAnswers = 0;
+  for (const { question, journeys: wholeDay } of sizePlans) {
+    const pair = { from: question.from, to: question.to, date: question.date };
+    for (const [tool, list] of [
+      ["plan_trip", "journeys"],
+      ["find_connection", "connections"],
+      ["find_connection_with_transfer", "itineraries"],
+    ] as const) {
+      const asked = `${tool} ${question.from} → ${question.to}`;
+      const usual = await routeAnswer(tool, list, pair);
+      // The server adds nothing to the single search and leaves nothing out.
+      if (tool === "plan_trip") {
+        assert(
+          usual.found === wholeDay.length &&
+            sameList(usual.journeys, wholeDay.slice(0, 20)),
+          `${asked}: the server's answer is not the first 20 of the day's ${wholeDay.length} journeys`,
+        );
+        usualBytes.push(usual.bytes);
+        laidOutBytes.push(usual.laidOutBytes);
+      }
+      // Five journeys are the first five, and the list goes on after them
+      // exactly when there are more.
+      const five = await routeAnswer(tool, list, { ...pair, limit: 5 });
+      assert(
+        five.found === usual.found &&
+          sameList(five.journeys, usual.journeys.slice(0, 5)) &&
+          five.nextOffset === (usual.found > 5 ? 5 : null),
+        `${asked}: five journeys asked for, ${five.journeys.length} of ${five.found} returned, going on at ${five.nextOffset}`,
+      );
+      if (tool === "plan_trip") fiveJourneyBytes.push(five.bytes);
+      if (usual.found <= 5) continue;
+      assert(
+        five.bytes < usual.bytes,
+        `${asked}: five journeys take ${five.bytes} bytes, ${usual.journeys.length} take ${usual.bytes}`,
+      );
+      shorterAnswers += 1;
+      // A second short answer picks up where the first ended.
+      if (usual.found <= 7) continue;
+      const next = await routeAnswer(tool, list, { ...pair, limit: 7, offset: 7 });
+      assert(
+        sameList(next.journeys, usual.journeys.slice(7, 14)) &&
+          next.nextOffset === (usual.found > 14 ? 14 : null),
+        `${asked}: journeys 8 to 14 asked for, ${next.journeys.length} returned, going on at ${next.nextOffset}`,
+      );
+      secondAnswers += 1;
+    }
+  }
+  assert(
+    shorterAnswers > 0 && secondAnswers > 0,
+    `no route search between busy stations has more than seven journeys`,
+  );
+  // Every other tool once, so none is left answering the old way.
+  const firstLeg = sizePlans
+    .flatMap(({ journeys }) => journeys)
+    .find((journey) => journey.changes === 0)?.legs[0];
+  assert(firstLeg !== undefined, `no direct train between busy stations`);
+  const thatTrain = { trip_id: firstLeg.tripId, date: firstLeg.serviceDate };
+  const thatNumber = { train_number: firstLeg.trainNumber, date: firstLeg.serviceDate };
+  const atBusiest = { station: busiest.stopName, date: weekday };
+  const otherQuestions: ReadonlyArray<readonly [string, Asked]> = [
+    ["get_timetable", atBusiest],
+    ["find_trip_by_number", thatNumber],
+    ["find_stations_nearby", { lat: BA_HL_ST_LAT, lon: BA_HL_ST_LON }],
+    ["search_stations", { query: "Bratislava" }],
+    ["list_lines", {}],
+    ["export_connection_as_ics", thatTrain],
+    ["get_feed_info", {}],
+    ["render_trip_route", thatTrain],
+    [
+      "render_service_calendar",
+      { train_number: firstLeg.trainNumber, month: firstLeg.serviceDate.slice(0, 7) },
+    ],
+    ["render_timetable_chart", atBusiest],
+    ["next_departures_from", { station: busiest.stopName }],
+    ["get_trip_geojson", thatTrain],
+    [
+      "compare_trips",
+      { trip_ids: [firstLeg.tripId, firstLeg.tripId], date: firstLeg.serviceDate },
+    ],
+    ["find_reachable_stations", { from: busiest.stopName, date: weekday, max_transfers: 1 }],
+    ["render_trip_map", thatTrain],
+    ["render_reachable_map", { from: busiest.stopName, date: weekday }],
+    ["check_delay", { train_number: firstLeg.trainNumber }],
+  ];
+  for (const [tool, question] of otherQuestions) await askServer(tool, question);
+  const askedTools = [
+    "plan_trip",
+    "find_connection",
+    "find_connection_with_transfer",
+    ...otherQuestions.map(([tool]) => tool),
+  ];
+  const serverTools = (await client.listTools()).tools.map((tool) => tool.name);
+  assert(
+    sameList([...askedTools].sort(), [...serverTools].sort()),
+    `tools asked here: ${askedTools.length}, tools the server has: ${serverTools.length}`,
+  );
+  assert(bookingLinks > 0, `no answer carried a booking link`);
+  const feedInfo = (await client.readResource({ uri: "zssk://feed/info" }))
+    .contents[0];
+  const feedInfoText =
+    feedInfo !== undefined && "text" in feedInfo ? feedInfo.text : "";
+  assert(
+    feedInfoText === JSON.stringify(JSON.parse(feedInfoText)),
+    `the feed's description is sent with line breaks or indentation`,
+  );
+  await client.close();
+  console.log(
+    `${sizePlans.length} pairs: a plan is ${middleOf(usualBytes)} bytes at the median (${middleOf(laidOutBytes)} laid out), ${middleOf(fiveJourneyBytes)} with five journeys; ${shorterAnswers} searches made shorter, ${secondAnswers} read on from the eighth journey; ${bookingLinks} booking links; all ${serverTools.length} tools answer without layout`,
   );
 
   // === operator error path ===
