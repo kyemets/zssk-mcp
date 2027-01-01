@@ -203,7 +203,11 @@ function plannedJourneys(
   feed: GtfsIndex,
   query: Partial<Parameters<typeof planTrip>[1]>,
 ): ReadonlyArray<Summary> {
-  const result = planTrip(feed, { ...ALFA_TO_ZETA_ON_TUESDAY, ...query });
+  const result = planTrip(feed, {
+    ...ALFA_TO_ZETA_ON_TUESDAY,
+    maxTransfers: 2,
+    ...query,
+  });
   assert.equal(result.status, "ok");
   if (result.status !== "ok") return [];
   return result.journeys.map((journey) => ({
@@ -358,7 +362,11 @@ test("a list in this order goes on where the answer stopped", () => {
     WED,
   );
 
-  const first = planTrip(feed, { ...ALFA_TO_ZETA_ON_TUESDAY, ...LATEST_FIRST });
+  const first = planTrip(feed, {
+    ...ALFA_TO_ZETA_ON_TUESDAY,
+    ...LATEST_FIRST,
+    maxTransfers: 2,
+  });
   assert.equal(first.status, "ok");
   if (first.status !== "ok") return;
   assert.equal(first.journeys[0]?.departureTime, "17:00");

@@ -208,8 +208,8 @@ const ANSWER_OF_20 = { offset: 0, limit: 20 } as const;
 
 // The single search, as far as these checks look at it: what it says about
 // the whole list, and the trains of each journey in the answer.
-function planned(query: Parameters<typeof planTrip>[1]) {
-  const result = planTrip(FEED, query);
+function planned(query: Omit<Parameters<typeof planTrip>[1], "maxTransfers">) {
+  const result = planTrip(FEED, { ...query, maxTransfers: 2 });
   assert(result.status === "ok");
   return {
     found: result.found,

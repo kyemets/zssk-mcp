@@ -103,6 +103,7 @@ src/
     render-reachable-map.ts        (v8: SVG isochrone-style reach map)
     find-connection.ts
     find-connection-with-transfer.ts
+    find-connection-with-two-transfers.ts   (journeys on three trains, for plan-trip)
     find-trip-by-number.ts
     find-stations-nearby.ts
     get-timetable.ts
@@ -110,7 +111,7 @@ src/
     keep-feed-fresh.ts             (when a running server replaces its copy of the feed)
     train-lines.ts                 (line numbers a train carries on a stretch)
     list-lines.ts                  (lines of the regional transport systems)
-    plan-trip.ts                   (direct trains and journeys with a change in one answer)
+    plan-trip.ts                   (direct trains and journeys with one or two changes in one answer)
     page-of-list.ts                (the part of a list one answer holds, and what it says about the rest)
   adapters/         external-world concerns
     gtfs-loader.ts  (download + cache + parse)
@@ -131,6 +132,7 @@ scripts/
   transfer-wait.test.ts   offline checks for how long a change of trains may take when the question says so
   answer-size.test.ts     offline checks for how much a client has to read: no layout, the booking caveat said once, fewer journeys when asked for
   unknown-inputs.test.ts  offline checks that an input a tool does not have is refused, with the inputs it does have
+  two-changes.test.ts     offline checks for journeys with two changes: when one is offered, which of several, and the search against a plain enumeration
 .cache/             ignored by git — GTFS zip and extracted files
 ```
 
@@ -142,7 +144,7 @@ scripts/
 
 | Tool | Purpose | Since |
 | --- | --- | --- |
-| `plan_trip` | Direct trains and journeys with one change in one list — the place to start. | after v8 |
+| `plan_trip` | Direct trains and journeys with one or two changes in one list — the place to start. | after v8 |
 | `find_connection` | **Direct** train connections between two stations on a given date. | v1 |
 | `find_connection_with_transfer` | Journeys with exactly one change (5 min ≤ wait ≤ 180 min unless the question asks otherwise). | v2 |
 | `get_timetable` | Departures from a station on a given date. | v1 |
@@ -212,7 +214,8 @@ three more optional arguments:
 - **`via: string`** — intermediate station the journey must pass through
   (fuzzy-matched). For direct search, the trip must visit via strictly
   between from and to. For transfer search, via may be the interchange or
-  lie on either leg. Unknown via returns `no_match` with `which: "via"`.
+  lie on either leg; with two changes, either interchange or any of the
+  three legs. Unknown via returns `no_match` with `which: "via"`.
 - **`arrive_by: string`** (`HH:MM`) — upper bound on arrival time at
   the destination. Pair with `departure_after` to bracket a travel window.
   `arrive_by` alone gives "last train arriving by X". Both take hours past
@@ -433,13 +436,14 @@ carries these in `trip_lines.txt`, ŽSR's own addition to GTFS.
 <br>
 
 `plan_trip` answers "how do I get from A to B" in one call: direct trains
-and journeys with one change, in one list, 20 to an answer.
+and journeys with one or two changes, in one list, 20 to an answer.
 
 - **Every direct train is listed**, even a slow one that changing trains
   would overtake.
-- **A journey with a change is listed only when nothing beats it**: no other
-  journey, direct or not, leaves no earlier and arrives no later. A tie
-  goes to the direct train.
+- **A journey with changes is listed only when nothing beats it**: no
+  journey with as many or fewer changes leaves no earlier and arrives no
+  later. A tie goes to the journey with fewer changes, and no journey is
+  dropped for one with more.
 - **That holds across midnight.** A journey that ends the next morning is
   also measured against the trains of the next service day, which the
   answer itself does not list. Without this a day's list ends with a night
@@ -448,11 +452,51 @@ and journeys with one change, in one list, 20 to an answer.
   is there sooner.
 - **Two trains are offered once.** When they share several stations, any of
   them would do for the change; the one with the longest wait is given,
-  since the arrival is the same and the slack is the largest.
-- Each journey carries `changes` (0 or 1), `totalDurationMinutes` and one
-  or two `legs`; with a change also `transferAt` and `transferWaitMinutes`.
-  Legs have the same fields wherever they appear.
+  since the arrival is the same and the slack is the largest. Of journeys
+  on three trains that leave and arrive at the same minutes one is given
+  too: the one whose shorter change is the longest.
+- Each journey carries `changes` (0, 1 or 2), `totalDurationMinutes` and a
+  leg in `legs` for each train. With one change it also has `transferAt`
+  and `transferWaitMinutes`; with two, `transfers`: `{ at, waitMinutes }`
+  for each change, in order. Legs have the same fields wherever they
+  appear.
 - It takes the arguments of `find_connection` except `line`.
+
+**Two changes.** Some places have no journey with one change between them.
+On a weekday that is four of the 56 directions between the eight regional
+capitals: Prešov to Nitra, Prešov to Banská Bystrica, and back. With two
+changes Prešov – Nitra is fourteen journeys a day, from just under six
+hours to seven and a half:
+
+```jsonc
+// plan_trip from Prešov to Nitra on a weekday: Os 8503, Ex 502, Os 5147
+{ "changes": 2, "departureTime": "05:19", "arrivalTime": "11:13",
+  "transfers": [ { "at": "Kysak", "waitMinutes": 6 },
+                 { "at": "Trnava", "waitMinutes": 17 } ],
+  "totalDurationMinutes": 354, "legs": [ /* 3 */ ] }
+```
+
+- **`max_transfers`** — the most changes a journey may have: `0`, `1` or
+  `2`, and `2` when it is not given. With `1` the answer is what it was
+  before journeys with two changes were looked for; any other value is
+  refused.
+- What is asked of a journey is asked of all of it: `operator`,
+  `train_types` and `wheelchair_only` of each of the three trains,
+  `min_transfer_minutes` and `max_transfer_minutes` of each change. `via`
+  may be either change or a stop of any of the three trains.
+- A train that goes on to the destination itself is not left on the way
+  for a faster one: that journey has fewer changes and is found as such.
+- Three changes are not looked for.
+
+What it adds on a weekday of the 2026/27 timetable, and what it costs:
+
+| Between | Directions without a journey | Journeys added | Time to answer |
+| --- | --- | --- | --- |
+| the 40 busiest stations | 184 of 1,560, now 2 | 6,049 to the 25,849 there were | 52 ms, was 28 |
+| 40 stations spread over the network | 1,341 of 1,560, now 577 | 5,742 to the 1,621 there were | 12 ms, was 6 |
+
+An answer is longer to read as well: a journey on three trains is 2.1 KB
+where one on one or two trains is 1.4 (see How much there is to read).
 
 `find_connection_with_transfer` follows the same rules among journeys
 with a change, and searches every pair of trains rather than stopping at a
@@ -476,9 +520,9 @@ follow go back towards the morning.
 - Two journeys that leave together: the one that arrives sooner first.
 
 **Time to change.** A change takes 5 minutes at least and the wait is 180
-minutes at most. Two optional arguments of `plan_trip` and
-`find_connection_with_transfer` move either end, in whole minutes from 0
-to 720:
+minutes at most, at each change of a journey with two. Two optional
+arguments of `plan_trip` and `find_connection_with_transfer` move either
+end, in whole minutes from 0 to 720:
 
 - **`min_transfer_minutes`** — the least time to change. With `15` a
   tight change gives way to a later onward train: from Bratislava hl.st.
@@ -492,7 +536,8 @@ to 720:
   at 720).
 - A minimum above the maximum is refused, and that includes
   `max_transfer_minutes` below 5 given alone.
-- `transferWaitMinutes` in each journey says how long the wait is.
+- `transferWaitMinutes` in each journey says how long the wait is, and
+  `waitMinutes` in each of the `transfers` of a journey with two changes.
 
 `find_reachable_stations` and `render_reachable_map` take
 `min_transfer_minutes` as well, for `max_transfers: 1`, so "where can I get
@@ -535,7 +580,7 @@ calls. Its `found` is the number of trains still to leave today;
 `get_timetable` lists the whole day. `render_reachable_map` draws every
 station it finds.
 
-Why it matters: on a weekday of the 2026/27 timetable nearly a third of the
+Why it matters: on a weekday of the 2026/27 timetable a third of the
 `plan_trip` answers between the 40 busiest stations hold more than 20
 journeys, and 522 of the 907 stations have more than 20 departures a day.
 
@@ -567,14 +612,19 @@ for in the client's context. Three things keep it small:
 ```
 
 What it comes to on a weekday of the 2026/27 timetable, for `plan_trip`
-between the 40 busiest stations (17 journeys in the usual answer):
+between the 40 busiest stations (18 journeys in the usual answer):
 
 | Answer | Size at the median | Largest |
 | --- | --- | --- |
-| before: indented, caveat in every link | 35.3 KB | 59.7 KB |
-| now | 18.5 KB | 31.1 KB |
-| now, `limit: 5` | 6.9 KB | 8.6 KB |
-| now, `limit: 1` | 1.6 KB | 1.9 KB |
+| before: indented, caveat in every link, one change at most | 35.3 KB | 59.7 KB |
+| now, `max_transfers: 1` | 18.5 KB | 31.1 KB |
+| now | 24.0 KB | 40.1 KB |
+| now, `limit: 5` | 7.5 KB | 11.9 KB |
+| now, `limit: 1` | 1.6 KB | 2.6 KB |
+
+Journeys with two changes are what the usual answer has grown by since:
+there are more journeys to list, and one on three trains is 2.1 KB where
+one on one or two is 1.4.
 
 The tools without booking links lose their indentation only: the
 timetable of Bratislava hl.st. goes from 9.5 to 6.4 KB, the stations
@@ -687,7 +737,7 @@ is `null`.
 <br>
 
 - Real-time delays / GTFS-RT (tracked as #1 in `ROADMAP.md`)
-- Multi-transfer routing (2+ changes)
+- Journeys with three or more changes
 - Ticket booking, fares, seat selection
 
 </details>
@@ -748,7 +798,9 @@ npm run smoke
 It runs `npm test` first: offline checks for trains across midnight on a
 small hand-built feed, so they don't depend on what the live timetable
 happens to contain, and for fetching the feed against a faked catalog and
-file host, so a bad answer from either can be tried out.
+file host, so a bad answer from either can be tried out. Journeys with two
+changes are checked there against a plain enumeration of every three
+trains, on feeds made by chance.
 
 The live checks are run for today, or for the next weekday on which the
 train they follow (`Ex 603`) runs; which days those are is read from the
@@ -824,6 +876,7 @@ claude mcp list
 - `find_connection_with_transfer` between cities with no direct train — verify 5 min ≤ wait ≤ 180 min.
 - `plan_trip` from Bratislava hl.st. to Humenné with `departure_after: "07:00"` → the first journey changes at Košice with 8 minutes to spare; with `min_transfer_minutes: 15` no journey has a `transferWaitMinutes` under 15, and `min_transfer_minutes: 30` with `max_transfer_minutes: 20` is refused.
 - `plan_trip` between cities with both kinds of journey (Kúty → Trnava) → direct trains and changes interleaved by time, no change that a direct train beats.
+- `plan_trip` from Prešov to Nitra → fourteen journeys, each with `changes: 2`, three `legs` and two `transfers`, the first at `05:19` by way of Kysak and Trnava; with `max_transfers: 1` none, and `max_transfers: 3` is refused.
 - `sort_by: "latest_departure"` from Žilina to Bratislava hl.st. → the night train at `27:10` first, then `21:28`; with `arrive_by: "17:00"` the first journey is the last one that arrives by then.
 - `plan_trip` from Bratislava hl.st. to Zvolen osob.st. on a weekday → no journey that leaves at 22:50 and arrives at 10:30 the next day by way of Košice.
 - `arrive_by: "25:00"` from Bratislava hl.st. to Trenčín → the journeys that are there by one in the morning, among them the train at `22:55` with `"arrivalTime": "24:20"` and an `arrivalDateTime` of the next day at `00:20`; `arrive_by: "48:00"` is refused.
@@ -911,6 +964,7 @@ Leo Express departures from Bratislava hl.st. tomorrow.
 ```
 How do I get from Skalité to Štrba on Saturday?
 Route with one transfer: Trenčín → Humenné tomorrow.
+Prešov to Nitra on Tuesday, two changes at most.
 
 Departures from Zilina tomorrow.          (resolves to Žilina)
 Find a train Kosice → Presov today.

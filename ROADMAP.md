@@ -264,6 +264,24 @@ take; every input schema says `additionalProperties: false`. A question
 without such an input is answered exactly as before. Covered offline by
 `scripts/unknown-inputs.test.ts`.
 
+### Two changes
+
+`plan_trip` looked for journeys with one change at most, and on a weekday
+of the 2026/27 timetable that left 184 of the 1,560 directions between the
+40 busiest stations without an answer, and Prešov without a way to Nitra
+or Banská Bystrica. It now looks for journeys on three trains as well: 2
+of those directions are left, and Prešov – Nitra is fourteen journeys a
+day. A journey is listed only when none with as many or fewer changes
+leaves no earlier and arrives no later, so a list that had journeys keeps
+them all and gains only what a second change buys. Such a journey has
+`changes: 2`, three legs and `transfers`, where each change is and how
+long it takes. `max_transfers` sets the most changes (0, 1 or 2; 2 when
+not given), and with `max_transfers: 1` every answer is what it was. The
+search takes about twice as long, and the usual answer between those
+stations is 24.0 KB where it was 18.5. Covered offline by
+`scripts/two-changes.test.ts`, which sets the search against a plain
+enumeration of every three trains.
+
 ---
 
 ## ✅ Done earlier
@@ -307,7 +325,7 @@ Booking deep-links (v5) are the honest compromise. Not revisiting.
 
 ## Explicitly still out of scope
 
-- Multi-transfer (2+ changes) routing.
+- Routing with three or more changes.
 - Interactive HTML/Leaflet map with OSM tiles — adds internet dependency
   and a JS runtime; SVG in-response is the right level for an MCP that
   should work offline from the loaded feed.

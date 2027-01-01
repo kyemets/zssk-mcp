@@ -547,7 +547,12 @@ test("a journey with a change lists the stations each name covered", () => {
 // ── The single search ─────────────────────────────────────────────────────
 
 test("the plan mixes trains from all stations of the place, direct and with a change", () => {
-  const result = planTrip(BROD, { ...ANY_TRAIN, from: "Brod", to: "Zeta" });
+  const result = planTrip(BROD, {
+    ...ANY_TRAIN,
+    from: "Brod",
+    to: "Zeta",
+    maxTransfers: 2,
+  });
 
   assert.equal(result.status, "ok");
   if (result.status !== "ok") throw new Error("unreachable");
@@ -568,7 +573,12 @@ test("the plan mixes trains from all stations of the place, direct and with a ch
 });
 
 test("the plan lists the stations each name covered", () => {
-  const result = planTrip(BROD, { ...ANY_TRAIN, from: "Brod", to: "Zeta" });
+  const result = planTrip(BROD, {
+    ...ANY_TRAIN,
+    from: "Brod",
+    to: "Zeta",
+    maxTransfers: 2,
+  });
 
   assert.equal(result.status, "ok");
   if (result.status !== "ok") throw new Error("unreachable");
