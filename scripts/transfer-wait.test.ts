@@ -424,7 +424,8 @@ function reached(feed: GtfsIndex, minTransferMinutes: number) {
   return result.stations.map((station) => ({
     station: station.stopName,
     minutes: station.durationMinutes,
-    changingAt: station.viaTransfer,
+    changingAt:
+      "viaTransfer" in station ? station.viaTransfer : station.viaTransfers,
   }));
 }
 

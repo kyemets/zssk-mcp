@@ -20,7 +20,7 @@ export type RenderReachableMapResult =
       summary: Readonly<{
         reachable: number;
         withinMinutes: number;
-        maxTransfers: 0 | 1;
+        maxTransfers: 0 | 1 | 2;
         plotted: number;
         unplottable: number;
       }>;
@@ -54,13 +54,6 @@ export function renderReachableMap(
   }
   const origin = originStation.station;
 
-  type Dot = Readonly<{
-    stopName: string;
-    lat: number;
-    lon: number;
-    durationMinutes: number;
-    viaTransfer: string | null;
-  }>;
   const dots: Dot[] = [];
   let unplottable = 0;
   for (const s of reach.stations) {
@@ -74,7 +67,8 @@ export function renderReachableMap(
       lat: station.stopLat,
       lon: station.stopLon,
       durationMinutes: s.durationMinutes,
-      viaTransfer: s.viaTransfer,
+      changingAt:
+        "viaTransfers" in s ? s.viaTransfers.join(", ") : s.viaTransfer,
     });
   }
 
@@ -113,20 +107,31 @@ export function renderReachableMap(
   };
 }
 
+// A reached station as the map draws it. `changingAt` names the station
+// the trains are changed at, or both of them in order; null on one train.
+type Dot = Readonly<{
+  stopName: string;
+  lat: number;
+  lon: number;
+  durationMinutes: number;
+  changingAt: string | null;
+}>;
+
 type BuildInput = Readonly<{
   origin: Readonly<{ stopName: string; stopLat: number; stopLon: number }>;
-  dots: ReadonlyArray<Readonly<{
-    stopName: string;
-    lat: number;
-    lon: number;
-    durationMinutes: number;
-    viaTransfer: string | null;
-  }>>;
+  dots: ReadonlyArray<Dot>;
   projector: ReturnType<typeof makeProjector>;
   withinMinutes: number;
-  maxTransfers: 0 | 1;
+  maxTransfers: 0 | 1 | 2;
   date: string;
 }>;
+
+// How the line under the heading puts the most changes a way may have.
+const CHANGES_ALLOWED = {
+  0: "direct only",
+  1: "up to 1 transfer",
+  2: "up to 2 transfers",
+} as const;
 
 function buildSvg(input: BuildInput): string {
   const { projector, dots, origin, withinMinutes } = input;
@@ -139,18 +144,18 @@ function buildSvg(input: BuildInput): string {
     .map(d => {
       const p = projector.project({ lat: d.lat, lon: d.lon });
       const color = colorForDuration(d.durationMinutes, withinMinutes);
-      const marker = d.viaTransfer ? "◇" : "●";
+      const marker = d.changingAt ? "◇" : "●";
       return (
         `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="${color}" opacity="0.85">`
         + `<title>${svgEscape(`${marker} ${d.stopName} · ${d.durationMinutes} min`
-          + (d.viaTransfer ? ` · via ${d.viaTransfer}` : ""))}</title>`
+          + (d.changingAt ? ` · via ${d.changingAt}` : ""))}</title>`
         + `</circle>`
       );
     })
     .join("");
 
   const headerLine = `Reach from ${origin.stopName}`;
-  const subLine = `${input.date} · within ${withinMinutes} min · ${input.maxTransfers === 0 ? "direct only" : "up to 1 transfer"} · ${dots.length} stations plotted`;
+  const subLine = `${input.date} · within ${withinMinutes} min · ${CHANGES_ALLOWED[input.maxTransfers]} · ${dots.length} stations plotted`;
 
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${projector.viewBox}" `

@@ -412,7 +412,7 @@ test("reachability counts an overnight train and a change after midnight", () =>
       s.stopName,
       s.durationMinutes,
       s.arrivalTime,
-      s.viaTransfer,
+      "viaTransfer" in s ? s.viaTransfer : s.viaTransfers,
     ]),
     [
       ["Gama", 47, "00:50", null],
@@ -463,7 +463,11 @@ test("reachability finds a change when a later departure is listed first at the 
   });
   assert(result.status === "ok");
   assert.deepEqual(
-    result.stations.map((s) => [s.stopName, s.durationMinutes, s.viaTransfer]),
+    result.stations.map((s) => [
+      s.stopName,
+      s.durationMinutes,
+      "viaTransfer" in s ? s.viaTransfer : s.viaTransfers,
+    ]),
     [
       ["Beta", 30, null],
       ["Gama", 60, "Beta"],
