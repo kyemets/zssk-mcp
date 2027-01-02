@@ -141,7 +141,7 @@ const MAX_TRANSFER_DESCRIPTION =
   "trains. A value below min_transfer_minutes is refused.";
 
 const MIN_TRANSFER_WITH_A_CHANGE_DESCRIPTION =
-  MIN_TRANSFER_DESCRIPTION + " Only matters with max_transfers=1.";
+  MIN_TRANSFER_DESCRIPTION + " Only matters with max_transfers of 1 or 2.";
 
 const PLAN_MAX_TRANSFERS_DESCRIPTION =
   "Most changes of trains a journey may have: 0 for direct trains only, 1, " +
@@ -919,10 +919,13 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
       description:
         "Return every station reachable from `from` on `date` starting after " +
         "`departure_after`, with total travel time ≤ `within_minutes`. Direct-only " +
-        "by default (`max_transfers=0`); set `max_transfers=1` to include one " +
-        "interchange, with at least 5 minutes to change or the " +
-        "`min_transfer_minutes` asked for. Results sorted by shortest duration, " +
-        "200 to an answer." +
+        "by default (`max_transfers=0`); set `max_transfers` to 1 or 2 to include " +
+        "that many changes, each with at least 5 minutes to change or the " +
+        "`min_transfer_minutes` asked for. A station reached with one change " +
+        "names it in `viaTransfer`; one reached with two names both, in order, " +
+        "in `viaTransfers` instead, and only where that is faster than every " +
+        "way with fewer changes. Results sorted by shortest duration, 200 to " +
+        "an answer." +
         MORE_NOTE +
         DATE_TIME_NOTE,
       annotations: READ_ONLY_ANNOTATIONS,
@@ -931,7 +934,7 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         date: z.string().regex(DATE_REGEX).describe("Date YYYY-MM-DD."),
         departure_after: z.string().regex(TIME_REGEX).optional().describe(DEPARTURE_AFTER_DESCRIPTION),
         within_minutes: z.number().int().min(10).max(480).optional().describe("Travel-time budget in minutes. Default 120, max 480 (8h)."),
-        max_transfers: z.union([z.literal(0), z.literal(1)]).optional().describe("0 = direct only (default), 1 = allow one change."),
+        max_transfers: z.literal([0, 1, 2]).optional().describe("0 = direct only (default), 1 = allow one change, 2 = allow two."),
         min_transfer_minutes: TRANSFER_MINUTES_INPUT.describe(MIN_TRANSFER_WITH_A_CHANGE_DESCRIPTION),
         offset: OFFSET_INPUT,
       }),
@@ -981,15 +984,16 @@ export function createMcpServer(currentFeed: () => LoadedFeed): McpServer {
         "Run find_reachable_stations and render all it finds as a dot map. The origin is " +
         "marked with a bold ring; each reachable station is a colored dot (green=fast, " +
         "red=slow on a linear HSL scale from 0 to within_minutes). Stations reached " +
-        "with a transfer are visually identical to direct ones — the `via` info is in " +
-        "the per-dot tooltip. Response mirrors render_trip_map: both image and text.",
+        "with a transfer or two are visually identical to direct ones — the `via` " +
+        "info is in the per-dot tooltip. Response mirrors render_trip_map: both " +
+        "image and text.",
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: onlyTheseInputs({
         from: z.string().min(1).describe("Origin station name (fuzzy matched)."),
         date: z.string().regex(DATE_REGEX).describe("Date YYYY-MM-DD."),
         departure_after: z.string().regex(TIME_REGEX).optional().describe(DEPARTURE_AFTER_DESCRIPTION),
         within_minutes: z.number().int().min(10).max(480).optional().describe("Travel-time budget in minutes. Default 120."),
-        max_transfers: z.union([z.literal(0), z.literal(1)]).optional().describe("0 = direct only, 1 = allow one change."),
+        max_transfers: z.literal([0, 1, 2]).optional().describe("0 = direct only, 1 = allow one change, 2 = allow two."),
         min_transfer_minutes: TRANSFER_MINUTES_INPUT.describe(MIN_TRANSFER_WITH_A_CHANGE_DESCRIPTION),
       }),
     },

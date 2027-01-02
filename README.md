@@ -97,7 +97,7 @@ src/
     next-departures-from.ts        (v7: "now" wrapper, Europe/Bratislava TZ)
     get-trip-geojson.ts            (v7: GeoJSON LineString for maps)
     compare-trips.ts               (v7: 2–5 trips side-by-side)
-    find-reachable-stations.ts     (v7: direct + 1-transfer BFS)
+    find-reachable-stations.ts     (v7: stations within N minutes, with up to two changes)
     svg-projection.ts              (v8: shared equirectangular + svgEscape)
     render-trip-map.ts             (v8: SVG route map)
     render-reachable-map.ts        (v8: SVG isochrone-style reach map)
@@ -133,6 +133,7 @@ scripts/
   answer-size.test.ts     offline checks for how much a client has to read: no layout, the booking caveat said once, fewer journeys when asked for
   unknown-inputs.test.ts  offline checks that an input a tool does not have is refused, with the inputs it does have
   two-changes.test.ts     offline checks for journeys with two changes: when one is offered, which of several, and the search against a plain enumeration
+  reachable-two-changes.test.ts   offline checks for stations reached with two changes: when one is named so, the time allowed, the map, and the search against a plain enumeration
 .cache/             ignored by git — GTFS zip and extracted files
 ```
 
@@ -159,7 +160,7 @@ scripts/
 | `next_departures_from` | "Now" wrapper — next N departures from a station in Europe/Bratislava time. | v7 |
 | `get_trip_geojson` | GeoJSON Feature (LineString) of a trip's path for map rendering. | v7 |
 | `compare_trips` | Side-by-side comparison of 2–5 trips on one date. | v7 |
-| `find_reachable_stations` | Stations reachable within N minutes (direct, optionally with 1 transfer). | v7 |
+| `find_reachable_stations` | Stations reachable within N minutes (direct, or with one or two changes). | v7 |
 | `render_trip_map` | Self-contained SVG map of a trip's route (uses GTFS `route_color`). | v8 |
 | `render_reachable_map` | Isochrone-style SVG: dots colored green→red by travel time from origin. | v8 |
 | `list_lines` | Line numbers (S50, R10, …) of the regional transport systems, by system or by station. | after v8 |
@@ -336,7 +337,8 @@ the text payload as a fallback).
   isochrone-style map. Origin ringed in dark, reachable stations as dots
   colored on an HSL scale (green=fast → red=slow) relative to the
   budget. Transfer-reached stations carry a `via …` line in their
-  tooltip. A small gradient legend sits in the bottom-right.
+  tooltip, with both stations where there are two changes. A small
+  gradient legend sits in the bottom-right.
 
 ```bash
 npm run smoke
@@ -540,9 +542,73 @@ end, in whole minutes from 0 to 720:
   `waitMinutes` in each of the `transfers` of a journey with two changes.
 
 `find_reachable_stations` and `render_reachable_map` take
-`min_transfer_minutes` as well, for `max_transfers: 1`, so "where can I get
-to" and "how do I get there" agree on what a change takes. They need no
-maximum: the wait comes out of `within_minutes`.
+`min_transfer_minutes` as well, for each change of `max_transfers: 1` or
+`2`, so "where can I get to" and "how do I get there" agree on what a
+change takes. They need no maximum: the wait comes out of
+`within_minutes`.
+
+</details>
+
+<details>
+<summary><strong>Stations within reach</strong></summary>
+<br>
+
+`find_reachable_stations` answers "where can I get to from here in N
+minutes": for every station the fastest way there among the trains that
+leave from `departure_after` on, no longer than `within_minutes`.
+`render_reachable_map` draws the same stations.
+
+- **`max_transfers`** — the most changes a way there may have: `0`, `1`
+  or `2`, and `0`, direct trains only, when it is not given. Any other
+  value is refused.
+- A station reached with one change names it in `viaTransfer`. One
+  reached with two names both, in order, in `viaTransfers` instead, and
+  only where that is faster than every way with fewer changes: a tie goes
+  to the fewer.
+- `min_transfer_minutes` is asked of each change, and the three trains
+  are three different trains.
+- On the map the tooltip of such a station names both changes, and the
+  line under the title says `up to 2 transfers`.
+- Three changes are not looked for.
+
+```jsonc
+// find_reachable_stations from Prešov on a weekday,
+// within_minutes: 480, max_transfers: 2
+{ "stopName": "Žilina", "durationMinutes": 190, "arrivalTime": "08:29",
+  "viaTransfer": "Kysak" },
+{ "stopName": "Nitra", "durationMinutes": 354, "arrivalTime": "11:13",
+  "viaTransfers": ["Kysak", "Trnava"] }
+```
+
+What a second change adds on a weekday of the 2026/27 timetable, and what
+it costs (stations reached with one change at most → with two):
+
+| From | Within 2 hours | Within 8 hours | Reached sooner than with one change | Time to answer (8 hours) |
+| --- | --- | --- | --- | --- |
+| Bratislava hl.st. | 218 → 222 | 675 → 827 | 69, by 28 min at the median | 122 → 261 ms |
+| Žilina | 185 → 185 | 674 → 827 | 119, by 49 min | 136 → 275 ms |
+| Košice | 173 → 173 | 690 → 804 | 95, by 33 min | 89 → 188 ms |
+| Prešov | 119 → 135 | 199 → 678 | 13, by 40 min | 33 → 75 ms |
+| Nitra | 122 → 152 | 218 → 659 | 28, by 72 min | 18 → 59 ms |
+| Banská Bystrica | 119 → 124 | 389 → 739 | 94, by 6 min | 29 → 84 ms |
+| Humenné | 76 → 83 | 349 → 586 | 193, by 85 min | 19 → 58 ms |
+| Komárno | 78 → 105 | 196 → 516 | 87, by 48 min | 11 → 40 ms |
+
+- Close by a third train buys little; over a day's travel it is what
+  reaches most of the network from a station off the main line.
+- The search takes two to four times as long as with one change, and
+  stays under 300 ms.
+- There is more to read: from Prešov within eight hours 199 stations in
+  one answer become 678 in four, 83 KB in all, and the map of them, its
+  picture and text together, grows from 67 to 237 KB.
+
+It agrees with `plan_trip` asked station by station. Of some 3,600
+stations reached with two changes from 14 stations across the network,
+all but 7 take exactly as long as the fastest journey `plan_trip` has
+there. Those 7 leave a train that goes on to the station itself for a
+faster one, which `plan_trip` does not offer. A way that runs on past
+midnight `plan_trip` measures against the next day's trains as well, and
+may leave out.
 
 </details>
 
@@ -799,8 +865,8 @@ It runs `npm test` first: offline checks for trains across midnight on a
 small hand-built feed, so they don't depend on what the live timetable
 happens to contain, and for fetching the feed against a faked catalog and
 file host, so a bad answer from either can be tried out. Journeys with two
-changes are checked there against a plain enumeration of every three
-trains, on feeds made by chance.
+changes, and the stations reached with two, are checked there against a
+plain enumeration of every three trains, on feeds made by chance.
 
 The live checks are run for today, or for the next weekday on which the
 train they follow (`Ex 603`) runs; which days those are is read from the
@@ -877,6 +943,7 @@ claude mcp list
 - `plan_trip` from Bratislava hl.st. to Humenné with `departure_after: "07:00"` → the first journey changes at Košice with 8 minutes to spare; with `min_transfer_minutes: 15` no journey has a `transferWaitMinutes` under 15, and `min_transfer_minutes: 30` with `max_transfer_minutes: 20` is refused.
 - `plan_trip` between cities with both kinds of journey (Kúty → Trnava) → direct trains and changes interleaved by time, no change that a direct train beats.
 - `plan_trip` from Prešov to Nitra → fourteen journeys, each with `changes: 2`, three `legs` and two `transfers`, the first at `05:19` by way of Kysak and Trnava; with `max_transfers: 1` none, and `max_transfers: 3` is refused.
+- `find_reachable_stations` from Prešov with `within_minutes: 480` and `max_transfers: 2` → `found` near 680 where `max_transfers: 1` gives about 200; Nitra is there in 354 minutes with `"viaTransfers": ["Kysak", "Trnava"]`, Žilina as before with `"viaTransfer": "Kysak"`; `max_transfers: 3` is refused.
 - `sort_by: "latest_departure"` from Žilina to Bratislava hl.st. → the night train at `27:10` first, then `21:28`; with `arrive_by: "17:00"` the first journey is the last one that arrives by then.
 - `plan_trip` from Bratislava hl.st. to Zvolen osob.st. on a weekday → no journey that leaves at 22:50 and arrives at 10:30 the next day by way of Košice.
 - `arrive_by: "25:00"` from Bratislava hl.st. to Trenčín → the journeys that are there by one in the morning, among them the train at `22:55` with `"arrivalTime": "24:20"` and an `arrivalDateTime` of the next day at `00:20`; `arrive_by: "48:00"` is refused.

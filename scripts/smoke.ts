@@ -1081,8 +1081,10 @@ async function main(): Promise<void> {
     assert(curr.durationMinutes >= prev.durationMinutes, `reach not sorted at ${i}`);
   }
   // All direct-only results should have viaTransfer=null.
-  const leakedTransfer = reachDirect.stations.find(s => s.viaTransfer !== null);
-  assert(leakedTransfer === undefined, `direct-only leaked transfer: ${leakedTransfer?.viaTransfer ?? ""}`);
+  const leakedTransfer = reachDirect.stations.find(
+    (s) => !("viaTransfer" in s) || s.viaTransfer !== null,
+  );
+  assert(leakedTransfer === undefined, `direct-only leaked transfer: ${leakedTransfer?.stopName ?? ""}`);
   console.log(`  ${reachDirect.stations.length} stations within 90 min (direct)`);
 
   console.log(`\n=== find_reachable_stations (±180 min, 1 transfer) ===`);
@@ -2027,6 +2029,161 @@ async function main(): Promise<void> {
     `${spreadStations.length} stations across the network, ${spreadPlans.length} pairs, and every third pair of the busy ones: ${twoChangeJourneys} journeys with two changes in ${pairsWithTwoChanges} pairs, ${reachedOnlyWithTwoChanges} of them reached no other way; asked for fewer changes, each pair gives the same journeys less those; ${chains} journeys put together from the other searches, none missed`,
   );
 
+  // === stations reached with two changes ===
+  console.log(`\n=== stations reached with two changes (${weekday}) ===`);
+  // The busiest station and stations taken evenly from the whole network,
+  // each asked where eight hours get one to with one change and with two.
+  const meansOneStation = (name: string) => {
+    const match = resolvePlace(gtfs, name);
+    return match.kind === "found" && match.place.stations.length === 1;
+  };
+  let namedWithTwoChanges = 0;
+  let stationsOnlyWithTwoChanges = 0;
+  let setAgainstJourneys = 0;
+  let soonerThanAnyJourney = 0;
+  for (const origin of [busiest, ...spreadStations]) {
+    const question = { ...farReach, from: origin.stopName, ...WHOLE };
+    const withOne = findReachableStations(gtfs, question);
+    const withTwo = findReachableStations(gtfs, {
+      ...question,
+      maxTransfers: 2,
+    });
+    assert(
+      withOne.status === "ok" && withTwo.status === "ok",
+      `stations reached from ${origin.stopName}: ${withOne.status}, ${withTwo.status}`,
+    );
+    const asItWas = new Map(
+      withOne.stations.map((station) => [station.stopId, station]),
+    );
+    const asItIs = new Map(
+      withTwo.stations.map((station) => [station.stopId, station]),
+    );
+
+    // A second change loses no station and makes none slower.
+    for (const station of withOne.stations) {
+      const now = asItIs.get(station.stopId);
+      assert(
+        now !== undefined && now.durationMinutes <= station.durationMinutes,
+        `${origin.stopName} → ${station.stopName}: ${station.durationMinutes} min with one change, ${now?.durationMinutes ?? "not reached"} with two allowed`,
+      );
+    }
+
+    let compared = 0;
+    for (const station of withTwo.stations) {
+      const to = `${origin.stopName} → ${station.stopName}`;
+      const was = asItWas.get(station.stopId);
+      // Where a second change does not help, the station is as it was.
+      if (!("viaTransfers" in station)) {
+        assert(
+          sameList(station, was),
+          `${to}: no second change is named, yet it is not what one change at most gave`,
+        );
+        continue;
+      }
+
+      namedWithTwoChanges += 1;
+      if (was === undefined) stationsOnlyWithTwoChanges += 1;
+      assert(
+        was === undefined || station.durationMinutes < was.durationMinutes,
+        `${to}: two changes are named for ${station.durationMinutes} min, ${was?.durationMinutes} with fewer`,
+      );
+      assert(
+        station.durationMinutes <= question.withinMinutes,
+        `${to}: ${station.durationMinutes} min is past the time allowed`,
+      );
+      assert(
+        !station.viaTransfers.includes(origin.stopName),
+        `${to}: a change at the station set out from`,
+      );
+
+      // "Where can I get to" and "how do I get there" agree: the fastest
+      // journey the route search has to the station is never faster, and
+      // one that takes as long has two changes. It is slower only where
+      // the way here leaves a train that goes on to the station for a
+      // faster one, which the route search does not offer: 7 of some 3,650
+      // stations on a day of the 2026/27 timetable. A few stations of each
+      // origin are asked about, where both names mean one station to the
+      // route search as well. A way that ends after midnight is left out:
+      // the route search measures those against the next day's trains as
+      // well, and drops one that a morning train beats.
+      if (
+        compared === 3 ||
+        station.arrivalDateTime !== undefined ||
+        !meansOneStation(origin.stopName) ||
+        !meansOneStation(station.stopName)
+      ) {
+        continue;
+      }
+      compared += 1;
+      const fastest = planTrip(gtfs, {
+        ...planToTrnava,
+        from: origin.stopName,
+        to: station.stopName,
+        departureAfter: question.departureAfter,
+        sortBy: "shortest_trip",
+        maxTransferMinutes: 720,
+        offset: 0,
+        limit: 1,
+      });
+      assert(fastest.status === "ok", `${to}: plan_trip says ${fastest.status}`);
+      const journey = fastest.journeys[0];
+      assert(
+        journey !== undefined &&
+          (journey.totalDurationMinutes > station.durationMinutes ||
+            (journey.totalDurationMinutes === station.durationMinutes &&
+              journey.changes === 2)),
+        `${to}: reached in ${station.durationMinutes} min with two changes, the fastest journey takes ${journey?.totalDurationMinutes} with ${journey?.changes}`,
+      );
+      setAgainstJourneys += 1;
+      if (journey.totalDurationMinutes > station.durationMinutes) {
+        soonerThanAnyJourney += 1;
+      }
+    }
+  }
+  assert(
+    namedWithTwoChanges > 0 &&
+      setAgainstJourneys > 0 &&
+      soonerThanAnyJourney * 10 <= setAgainstJourneys,
+    `${namedWithTwoChanges} stations named with two changes, ${setAgainstJourneys} set against the route search, ${soonerThanAnyJourney} of them reached sooner than its fastest journey`,
+  );
+
+  // The long list is read to its end and drawn whole, as with one change.
+  const farReachWithTwo = { ...farReach, maxTransfers: 2 as const };
+  const wholeReachWithTwo = findReachableStations(gtfs, {
+    ...farReachWithTwo,
+    ...WHOLE,
+  });
+  assert(
+    wholeReachWithTwo.status === "ok",
+    `whole reach with two changes: ${wholeReachWithTwo.status}`,
+  );
+  const reachWithTwoRead = readToEnd("find_reachable_stations", (offset) => {
+    const answer = findReachableStations(gtfs, {
+      ...farReachWithTwo,
+      offset,
+      limit: 200,
+    });
+    assert(answer.status === "ok", `reach answer status: ${answer.status}`);
+    return { ...answer, entries: answer.stations };
+  });
+  assert(
+    sameList(reachWithTwoRead, wholeReachWithTwo.stations),
+    `find_reachable_stations with two changes read in answers of 200 is not the whole list`,
+  );
+  const mapWithTwo = renderReachableMap(gtfs, farReachWithTwo);
+  assert(
+    mapWithTwo.status === "ok" &&
+      mapWithTwo.summary.reachable === wholeReachWithTwo.found &&
+      mapWithTwo.svg.includes("up to 2 transfers"),
+    `the map with two changes does not draw the ${wholeReachWithTwo.found} stations reached`,
+  );
+  console.log(
+    `${spreadStations.length + 1} origins: ${namedWithTwoChanges} stations named with two changes, ${stationsOnlyWithTwoChanges} of them reached only so; ${setAgainstJourneys} set against the fastest journey of the route search, ${soonerThanAnyJourney} sooner than it`,
+  );
+  console.log(
+    `${busiest.stopName}, eight hours from 06:00: ${wholeReach.found} stations with one change, ${wholeReachWithTwo.found} with two, all read and all drawn`,
+  );
+
   // === how much there is to read ===
   console.log(`\n=== how much there is to read (${weekday}) ===`);
   // What is checked here is the text a client receives, so the questions
@@ -2167,7 +2324,7 @@ async function main(): Promise<void> {
       "compare_trips",
       { trip_ids: [firstLeg.tripId, firstLeg.tripId], date: firstLeg.serviceDate },
     ],
-    ["find_reachable_stations", { from: busiest.stopName, date: weekday, max_transfers: 1 }],
+    ["find_reachable_stations", { from: busiest.stopName, date: weekday, max_transfers: 2 }],
     ["render_trip_map", thatTrain],
     ["render_reachable_map", { from: busiest.stopName, date: weekday }],
     ["check_delay", { train_number: firstLeg.trainNumber }],

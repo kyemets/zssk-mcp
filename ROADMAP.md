@@ -282,6 +282,23 @@ stations is 24.0 KB where it was 18.5. Covered offline by
 `scripts/two-changes.test.ts`, which sets the search against a plain
 enumeration of every three trains.
 
+### Stations reached with two changes
+
+`find_reachable_stations` and `render_reachable_map` stopped at one
+change, so they could say a station was out of reach to which `plan_trip`
+had a journey: from Prešov within eight hours 199 stations, and Nitra and
+Banská Bystrica not among them. `max_transfers: 2` now looks for ways on
+three trains as well: 678 stations from Prešov, 827 from Bratislava hl.st.
+where there were 675. A station reached so names both changes in
+`viaTransfers`, and only where that is faster than every way with fewer
+changes, so a station that was in the answer keeps its shape unless a
+third train gets there sooner. `min_transfer_minutes` is asked of each
+change. Direct trains only stays the default, and with `max_transfers` of
+0 or 1 every answer is what it was. The search takes two to four times as
+long, under 300 ms, and a long list runs to more answers of 200. Covered
+offline by `scripts/reachable-two-changes.test.ts`, which sets the search
+against a plain enumeration of every three trains.
+
 ---
 
 ## ✅ Done earlier
